@@ -5,6 +5,8 @@
 
 const ID_KEY = '_rnfnkId';
 export const DEFAULT_CHANNEL = { id: 'default', name: 'General' };
+const NAVIGATION_RETRY_MS = 100;
+const NAVIGATION_MAX_ATTEMPTS = 100; // 10 seconds
 
 /** Turn an FCM RemoteMessage into the one shape every callback receives. */
 export function normalizeRemoteMessage(remoteMessage) {
@@ -15,6 +17,7 @@ export function normalizeRemoteMessage(remoteMessage) {
     title: payload?.title ?? data.title ?? null,
     body: payload?.body ?? data.body ?? null,
     data,
+    channelId: data.channelId ?? payload?.android?.channelId ?? null,
     hasNotificationPayload: Boolean(payload),
   };
 }
@@ -27,35 +30,90 @@ export function normalizeDisplayed(notification) {
     title: notification?.title ?? null,
     body: notification?.body ?? null,
     data,
+    channelId: notification?.android?.channelId ?? data.channelId ?? null,
     hasNotificationPayload: false,
   };
+}
+
+/** Default tap → route mapping: `data.screen` is the route name, `data.params` a JSON object string. */
+export function defaultResolveRoute(notification) {
+  const name = notification?.data?.screen;
+  if (!name) return null;
+  const raw = notification.data.params;
+  if (raw === undefined || raw === null || raw === '') return { name, params: undefined };
+  if (typeof raw === 'object') return { name, params: raw };
+  let params;
+  try { params = JSON.parse(raw); } catch { throw new Error(`data.params is not valid JSON: ${raw}`); }
+  return { name, params };
 }
 
 export function createPushKit(deps) {
   const { fm, notifee, EventType, AndroidImportance, AuthorizationStatus, platform } = deps;
   const messaging = () => fm.getMessaging();
 
+  const schedule = deps.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
+
   let openListener = null;
   const pendingOpens = []; // taps that arrived before setupPush() attached a listener
   const seenOpens = new Set(); // one tap can be reported by two APIs; deliver it once
   const channelsReady = new Set();
+  // Shared by registerBackgroundHandler() and setupPush(): define channels once, in index.js.
+  const config = { channels: [DEFAULT_CHANNEL], defaultChannel: DEFAULT_CHANNEL.id, smallIcon: undefined, color: undefined };
 
-  async function ensureChannel(channel) {
-    if (platform !== 'android' || channelsReady.has(channel.id)) return;
-    await notifee.createChannel({
-      id: channel.id,
-      name: channel.name,
-      importance: channel.importance ?? AndroidImportance.HIGH,
-    });
-    channelsReady.add(channel.id);
+  function importanceOf(value) {
+    if (typeof value === 'number') return value;
+    if (value === undefined) return AndroidImportance.HIGH;
+    const level = AndroidImportance[String(value).toUpperCase()];
+    if (level === undefined) throw new Error(`Unknown channel importance "${value}". Use 'min', 'low', 'default' or 'high'.`);
+    return level;
   }
 
-  async function display(notification, channel) {
-    await ensureChannel(channel);
+  function applyConfig(options) {
+    if (options.channels !== undefined) {
+      if (!Array.isArray(options.channels) || options.channels.length === 0) throw new Error('channels must be a non-empty array.');
+      for (const channel of options.channels) {
+        if (!channel?.id || !channel?.name) throw new Error('Every channel needs an id and a name.');
+      }
+      config.channels = options.channels;
+      config.defaultChannel = options.channels[0].id;
+    }
+    if (options.defaultChannel !== undefined) config.defaultChannel = options.defaultChannel;
+    if (!config.channels.some((c) => c.id === config.defaultChannel)) {
+      throw new Error(`defaultChannel "${config.defaultChannel}" is not one of the configured channels.`);
+    }
+    if (options.smallIcon !== undefined) config.smallIcon = options.smallIcon;
+    if (options.color !== undefined) config.color = options.color;
+  }
+
+  /** Create every configured channel, so they all appear in the system settings from first launch. */
+  async function ensureChannels() {
+    if (platform !== 'android') return;
+    for (const channel of config.channels) {
+      if (channelsReady.has(channel.id)) continue;
+      const spec = { id: channel.id, name: channel.name, importance: importanceOf(channel.importance) };
+      if (channel.description) spec.description = channel.description;
+      if (channel.sound) spec.sound = channel.sound;
+      if (channel.vibration !== undefined) spec.vibration = channel.vibration;
+      await notifee.createChannel(spec);
+      channelsReady.add(channel.id);
+    }
+  }
+
+  /** The channel a message asked for, or the default when it asked for none / an unknown one. */
+  function channelFor(notification) {
+    return config.channels.find((c) => c.id === notification.channelId)
+      ?? config.channels.find((c) => c.id === config.defaultChannel);
+  }
+
+  async function display(notification) {
+    await ensureChannels();
+    const channel = channelFor(notification);
     const data = { ...notification.data };
     if (notification.id) data[ID_KEY] = notification.id;
     const android = { channelId: channel.id, pressAction: { id: 'default' } };
-    if (channel.smallIcon) android.smallIcon = channel.smallIcon;
+    const smallIcon = channel.smallIcon ?? config.smallIcon;
+    if (smallIcon) android.smallIcon = smallIcon;
+    if (config.color) android.color = config.color;
     await notifee.displayNotification({
       title: notification.title ?? undefined,
       body: notification.body ?? undefined,
@@ -73,13 +131,82 @@ export function createPushKit(deps) {
     else pendingOpens.push({ notification, state });
   }
 
+  const POST_NOTIFICATIONS = 'android.permission.POST_NOTIFICATIONS';
+  // Android 13 (API 33) is the first version with a runtime notification permission.
+  const hasRuntimePermission = platform === 'android' && Number(deps.apiLevel) >= 33 && Boolean(deps.PermissionsAndroid);
+
+  const permissionResult = (status) => ({
+    status,
+    granted: status === 'granted' || status === 'provisional',
+    // 'blocked' means the OS will not show the prompt again; only the settings screen can change it.
+    canAsk: status === 'undetermined' || status === 'denied' || status === 'provisional',
+  });
+
+  function statusFromSettings(settings) {
+    const value = settings?.authorizationStatus;
+    if (value === AuthorizationStatus.AUTHORIZED) return 'granted';
+    if (value === AuthorizationStatus.PROVISIONAL) return 'provisional';
+    if (value === AuthorizationStatus.NOT_DETERMINED) return 'undetermined';
+    // DENIED: iOS never prompts twice, and before Android 13 it means notifications were switched off in settings.
+    return hasRuntimePermission ? 'denied' : 'blocked';
+  }
+
+  /** Current permission, without showing a prompt. */
+  async function getPermission() {
+    return permissionResult(statusFromSettings(await notifee.getNotificationSettings()));
+  }
+
+  /**
+   * Ask for notification permission.
+   * iOS: pass `{ provisional: true }` for quiet delivery without a prompt, or any Notifee iOS permission flag.
+   * Android 13+: shows the system prompt. Older Android has no prompt.
+   */
+  async function requestPermission(options = {}) {
+    if (hasRuntimePermission) {
+      const result = await deps.PermissionsAndroid.request(POST_NOTIFICATIONS);
+      if (result === 'granted') return permissionResult('granted');
+      return permissionResult(result === 'never_ask_again' ? 'blocked' : 'denied');
+    }
+    const settings = platform === 'ios' ? await notifee.requestPermission(options) : await notifee.requestPermission();
+    return permissionResult(statusFromSettings(settings));
+  }
+
+  /** Open this app's notification settings (for a channel, when a channel id is given). */
+  async function openSettings(channelId) {
+    await notifee.openNotificationSettings(channelId);
+  }
+
+  /**
+   * Things on the device that stop notifications even though permission is granted.
+   * Android only; on iOS every field is empty.
+   */
+  async function getRestrictions() {
+    const none = { batteryOptimized: false, powerManager: null, blockedChannels: [] };
+    if (platform !== 'android') return none;
+    const [batteryOptimized, info] = await Promise.all([
+      notifee.isBatteryOptimizationEnabled(),
+      notifee.getPowerManagerInfo(),
+    ]);
+    const blockedChannels = [];
+    for (const channel of config.channels) {
+      if (await notifee.isChannelBlocked(channel.id)) blockedChannels.push(channel.id);
+    }
+    // `activity` is set only on phones that ship their own background-app killer (Xiaomi, Oppo, Vivo, Huawei, ...).
+    const powerManager = info?.activity ? { manufacturer: info.manufacturer ?? null, model: info.model ?? null } : null;
+    return { batteryOptimized: Boolean(batteryOptimized), powerManager, blockedChannels };
+  }
+
+  const openBatterySettings = () => notifee.openBatteryOptimizationSettings();
+  const openPowerManagerSettings = () => notifee.openPowerManagerSettings();
+
   /**
    * Call once in index.js, before AppRegistry.registerComponent.
    * Android starts a headless JS task for background / killed-state messages and
    * only code that runs at the top of the entry file is loaded in that task.
    */
   function registerBackgroundHandler(options = {}) {
-    const { channel = DEFAULT_CHANNEL, display: shouldDisplay = true, onMessage } = options;
+    const { display: shouldDisplay = true, onMessage } = options;
+    applyConfig(options);
 
     fm.setBackgroundMessageHandler(messaging(), async (remoteMessage) => {
       const notification = normalizeRemoteMessage(remoteMessage);
@@ -88,7 +215,7 @@ export function createPushKit(deps) {
       // Showing it again here would produce two notifications.
       const hasText = Boolean(notification.title || notification.body);
       if (shouldDisplay && !notification.hasNotificationPayload && hasText) {
-        await display(notification, channel);
+        await display(notification);
       }
     });
 
@@ -106,19 +233,43 @@ export function createPushKit(deps) {
       onOpen,
       onToken,
       onError,
-      channel = DEFAULT_CHANNEL,
+      navigationRef,
+      resolveRoute = defaultResolveRoute,
       requestPermission: askPermission = true,
       showInForeground = true,
     } = options;
     const unsubscribers = [];
+    let active = true;
     const report = (error) => { if (onError) onError(error); };
 
-    await ensureChannel(channel);
+    applyConfig(options);
+    await ensureChannels();
 
-    const settings = askPermission
-      ? await notifee.requestPermission()
-      : await notifee.getNotificationSettings();
-    const granted = settings.authorizationStatus >= AuthorizationStatus.AUTHORIZED;
+    // After a cold start the tap arrives before the navigator has mounted, so wait for it.
+    function navigateWhenReady(route, attempt = 0) {
+      if (!active) return;
+      if (navigationRef.isReady()) { navigationRef.navigate(route.name, route.params); return; }
+      if (attempt >= NAVIGATION_MAX_ATTEMPTS) {
+        report(new Error(`Navigation was not ready after ${(NAVIGATION_MAX_ATTEMPTS * NAVIGATION_RETRY_MS) / 1000}s; could not open "${route.name}". Is navigationRef passed to <NavigationContainer ref={...}>?`));
+        return;
+      }
+      schedule(() => navigateWhenReady(route, attempt + 1), NAVIGATION_RETRY_MS);
+    }
+
+    function handleOpen(notification, info) {
+      try {
+        const handled = onOpen ? onOpen(notification, info) : undefined;
+        if (handled === false || !navigationRef) return; // returning false from onOpen skips automatic navigation
+        const route = resolveRoute(notification, info);
+        if (route?.name) navigateWhenReady(route);
+      } catch (error) { report(error); }
+    }
+
+    // true → ask with defaults; an object → iOS options such as { provisional: true }; false → only read the current state.
+    const permission = askPermission
+      ? await requestPermission(typeof askPermission === 'object' ? askPermission : {})
+      : await getPermission();
+    const granted = permission.granted;
 
     unsubscribers.push(fm.onMessage(messaging(), async (remoteMessage) => {
       try {
@@ -126,7 +277,7 @@ export function createPushKit(deps) {
         if (onNotification) onNotification(notification, remoteMessage);
         // FCM never shows a notification while the app is in the foreground.
         if (showInForeground && (notification.title || notification.body)) {
-          await display(notification, channel);
+          await display(notification);
         }
       } catch (error) { report(error); }
     }));
@@ -143,7 +294,7 @@ export function createPushKit(deps) {
       }
     }));
 
-    openListener = onOpen || null;
+    openListener = handleOpen;
 
     // Did a notification tap launch the app from the killed state?
     try {
@@ -160,9 +311,7 @@ export function createPushKit(deps) {
       }
     } catch (error) { report(error); }
 
-    if (openListener) {
-      for (const { notification, state } of pendingOpens.splice(0)) openListener(notification, { state });
-    }
+    for (const { notification, state } of pendingOpens.splice(0)) handleOpen(notification, { state });
 
     let token = null;
     try {
@@ -173,13 +322,19 @@ export function createPushKit(deps) {
 
     return {
       granted,
+      permission,
       token,
       unsubscribe() {
+        active = false;
         for (const off of unsubscribers.splice(0)) if (typeof off === 'function') off();
         openListener = null;
       },
     };
   }
 
-  return { registerBackgroundHandler, setupPush };
+  return {
+    registerBackgroundHandler, setupPush,
+    getPermission, requestPermission, openSettings,
+    getRestrictions, openBatterySettings, openPowerManagerSettings,
+  };
 }

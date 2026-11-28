@@ -13,28 +13,42 @@
 
 ---
 
-Firebase push notifications for React Native in **two calls**: foreground, background and killed state, with **one tap handler** for all three — plus a `doctor` command that checks your native setup.
+Firebase push notifications for React Native in **two calls**: foreground, background and killed state, Android channels, permissions on both platforms, and **tap-to-navigate** — plus a `doctor` command that checks your native setup.
 
 ```js
 // index.js — above AppRegistry.registerComponent
 import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';
-registerBackgroundHandler();
+
+registerBackgroundHandler({
+  channels: [
+    { id: 'orders', name: 'Orders' },
+    { id: 'chat', name: 'Chat', sound: 'chat', vibration: true },
+    { id: 'offers', name: 'Offers', importance: 'low' },
+  ],
+});
 ```
 
 ```js
 // App.js
 import { useEffect } from 'react';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { setupPush } from 'rn-firebase-notifications-kit';
 
-useEffect(() => {
-  let stop;
-  setupPush({
-    onToken: (token) => api.saveDeviceToken(token),          // now, and on every refresh
-    onNotification: (n) => console.log('arrived', n.title),   // app is open
-    onOpen: (n, { state }) => navigate(n.data.screen),        // user tapped — any state
-  }).then((push) => { stop = push.unsubscribe; });
-  return () => stop?.();
-}, []);
+const navigationRef = createNavigationContainerRef();
+
+export default function App() {
+  useEffect(() => {
+    let stop;
+    setupPush({
+      navigationRef,                                            // tap → opens data.screen
+      onToken: (token) => api.saveDeviceToken(token),           // now, and on every refresh
+      onNotification: (n) => console.log('arrived', n.title),   // app is open
+    }).then((push) => { stop = push.unsubscribe; });
+    return () => stop?.();
+  }, []);
+
+  return <NavigationContainer ref={navigationRef}>{/* screens */}</NavigationContainer>;
+}
 ```
 
 It is a thin layer over [React Native Firebase Messaging](https://rnfirebase.io/messaging/usage) and [Notifee](https://notifee.app). You still install and configure those; this package wires them together correctly.
@@ -48,7 +62,9 @@ Getting a push notification to work in every app state usually means learning th
 - A tap is reported by **four different APIs** depending on who displayed the notification and what state the app was in — and sometimes by two of them at once.
 - Android 13+ needs a runtime permission, Android 8+ needs a channel, and the FCM token changes over time.
 
-This package handles all of that and gives you three callbacks.
+- After a cold start the tap arrives **before your navigator exists**, so navigating straight away does nothing.
+
+This package handles all of that.
 
 ## What it does in each state
 
@@ -63,7 +79,97 @@ Each tap is delivered **once**, even when two native APIs report it. Taps that h
 Every callback receives the same shape:
 
 ```ts
-{ id, title, body, data, hasNotificationPayload }
+{ id, title, body, data, channelId, hasNotificationPayload }
+```
+
+## Navigation on tap
+
+Pass your React Navigation ref and send the destination in the message data:
+
+```json
+"data": { "screen": "Order", "params": "{\"orderId\":42}" }
+```
+
+A tap then calls `navigationRef.navigate('Order', { orderId: 42 })` — in every app state. FCM data values are always strings, so `params` is a JSON string. After a cold start the kit waits (up to 10 seconds) for the navigator to be ready before navigating.
+
+To decide the route yourself, or to stop navigation for a particular tap:
+
+```js
+setupPush({
+  navigationRef,
+  resolveRoute: (n) => (n.data.orderId ? { name: 'Order', params: { id: n.data.orderId } } : null),
+  onOpen: (n, { state }) => {
+    analytics.track('push_open', { id: n.id, state });
+    if (!isLoggedIn()) return false; // skip automatic navigation for this tap
+  },
+});
+```
+
+Not using React Navigation? Leave `navigationRef` out and handle the tap in `onOpen`.
+
+## Channels (Android)
+
+Define your channels once, in `registerBackgroundHandler`. They are all created on first launch, so users see them in system settings straight away, and `setupPush` reuses them.
+
+| Field | Description |
+|---|---|
+| `id`, `name` | Required. `name` is what the user sees in settings. |
+| `importance` | `'min'`, `'low'`, `'default'` or `'high'` (default `'high'`: makes a sound and shows a heads-up). |
+| `sound` | File name in `android/app/src/main/res/raw`, without the extension. |
+| `vibration` | `true` / `false`. |
+| `description`, `smallIcon` | Shown in settings / used for notifications on this channel. |
+
+A message picks its channel with `data.channelId`. With no `channelId`, or an unknown one, it goes to the default channel — the first in the list, or `defaultChannel`. `smallIcon` and `color` next to `channels` apply to every channel.
+
+Android does not let an app change a channel's importance or sound after it is created; that is an OS rule. To change them, use a new channel id. iOS has no channels, so this section does not apply there.
+
+## Permissions
+
+`setupPush` asks for permission by default and tells you where things stand:
+
+```js
+const { permission } = await setupPush({ /* ... */ });
+// { status: 'granted' | 'provisional' | 'denied' | 'blocked' | 'undetermined', granted, canAsk }
+```
+
+| Status | Meaning | What to do |
+|---|---|---|
+| `granted` | Notifications are allowed. | — |
+| `provisional` | iOS quiet delivery: goes to Notification Center, no banner or sound. | Call `requestPermission()` later to ask for full access. |
+| `undetermined` | iOS has not asked yet. | Call `requestPermission()`. |
+| `denied` | Android 13+: not allowed yet, the prompt can still be shown. | Call `requestPermission()`. |
+| `blocked` | The OS will not show the prompt again. | Explain why, then `openSettings()`. |
+
+Ask at a better moment than app start:
+
+```js
+import { getPermission, requestPermission, openSettings } from 'rn-firebase-notifications-kit';
+
+await setupPush({ requestPermission: false /* ... */ });   // attach everything, do not prompt yet
+
+// later, e.g. after the user places their first order
+let permission = await getPermission();
+if (permission.canAsk) permission = await requestPermission();
+if (permission.status === 'blocked') showBanner({ onPress: () => openSettings() });
+```
+
+What happens on each platform:
+
+- **iOS** — one system prompt, ever. `requestPermission({ provisional: true })` (or `setupPush({ requestPermission: { provisional: true } })`) skips the prompt and delivers quietly. Other flags: `alert`, `badge`, `sound`, `criticalAlert`, `carPlay`, `announcement`.
+- **Android 13+** — the runtime `POST_NOTIFICATIONS` prompt. After the user declines twice Android stops showing it and the status becomes `blocked`.
+- **Android 12 and older** — there is no prompt; notifications are on unless the user turned them off in settings (`blocked`).
+
+### When permission is granted but nothing arrives (Android)
+
+```js
+import { getRestrictions, openBatterySettings, openPowerManagerSettings, openSettings } from 'rn-firebase-notifications-kit';
+
+const r = await getRestrictions();
+// { batteryOptimized: true, powerManager: { manufacturer: 'xiaomi', model: '...' }, blockedChannels: ['offers'] }
+
+if (r.powerManager) openPowerManagerSettings();     // Xiaomi, Oppo, Vivo, Huawei: allow the app to run in the background
+else if (r.batteryOptimized) openBatterySettings();
+if (r.blockedChannels.length) openSettings(r.blockedChannels[0]); // the user switched this channel off
 ```
 
 ## Install
@@ -124,7 +230,7 @@ What your server sends decides who displays the notification.
   "message": {
     "token": "<device token>",
     "notification": { "title": "Order shipped", "body": "Arriving Friday" },
-    "data": { "screen": "Order", "orderId": "42" }
+    "data": { "screen": "Order", "params": "{\"orderId\":42}", "channelId": "orders" }
   }
 }
 ```
@@ -135,7 +241,7 @@ What your server sends decides who displays the notification.
 {
   "message": {
     "token": "<device token>",
-    "data": { "title": "Order shipped", "body": "Arriving Friday", "screen": "Order", "orderId": "42" },
+    "data": { "title": "Order shipped", "body": "Arriving Friday", "screen": "Order", "params": "{\"orderId\":42}", "channelId": "orders" },
     "android": { "priority": "high" },
     "apns": { "headers": { "apns-priority": "5" }, "payload": { "aps": { "content-available": 1 } } }
   }
@@ -152,25 +258,38 @@ Call once in `index.js`, before `AppRegistry.registerComponent`.
 
 | Option | Default | Description |
 |---|---|---|
-| `channel` | `{ id: 'default', name: 'General' }` | Android channel for notifications this kit displays. Accepts `importance` and `smallIcon`. |
+| `channels` | `[{ id: 'default', name: 'General' }]` | Android channels. See [Channels](#channels-android). |
+| `defaultChannel` | first channel | Channel for messages that name none. |
+| `smallIcon`, `color` | — | Android small icon resource name and accent colour for every notification. |
 | `display` | `true` | Show data-only messages as notifications. |
 | `onMessage(n, remoteMessage)` | — | Runs for every background / killed-state message, before it is displayed. Keep it short; Android gives a headless task limited time. |
 
-### `setupPush(options?)` → `Promise<{ granted, token, unsubscribe }>`
+### `setupPush(options?)` → `Promise<{ granted, permission, token, unsubscribe }>`
 
 Call once after the app mounts.
 
 | Option | Default | Description |
 |---|---|---|
 | `onNotification(n, remoteMessage)` | — | A message arrived while the app is in the foreground. |
-| `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. |
+| `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. Return `false` to skip automatic navigation. |
+| `navigationRef` | — | React Navigation container ref. A tap opens `data.screen` with `data.params`. |
+| `resolveRoute(n, { state })` | reads `data.screen` / `data.params` | Return `{ name, params }`, or `null` to stay put. |
 | `onToken(token)` | — | The FCM token, now and whenever it refreshes. |
 | `onError(error)` | — | Errors from token retrieval or from your callbacks. |
-| `channel` | `{ id: 'default', name: 'General' }` | Use the same channel you passed to `registerBackgroundHandler`. |
-| `requestPermission` | `true` | Ask for notification permission (iOS, and Android 13+). Set `false` to ask later yourself. |
+| `requestPermission` | `true` | `true` asks now, `false` only reads the current state, an object passes iOS options such as `{ provisional: true }`. |
 | `showInForeground` | `true` | Show a notification for foreground messages. |
 
 `granted` is `false` when the user declined. Listeners are still attached, so data messages keep arriving on Android.
+
+### Other functions
+
+| Function | Returns |
+|---|---|
+| `getPermission()` | `{ status, granted, canAsk }` without prompting |
+| `requestPermission(iosOptions?)` | `{ status, granted, canAsk }` after prompting |
+| `openSettings(channelId?)` | Opens the app's notification settings, or one channel's |
+| `getRestrictions()` | `{ batteryOptimized, powerManager, blockedChannels }` (Android) |
+| `openBatterySettings()`, `openPowerManagerSettings()` | Open the matching Android settings screen |
 
 TypeScript types are included.
 
