@@ -434,3 +434,40 @@ test('restrictions (Android): battery optimisation, vendor power manager and blo
 test('restrictions (iOS): nothing to report', async () => {
   assert.deepEqual(await harness({ platform: 'ios', battery: true }).kit.getRestrictions(), { batteryOptimized: false, powerManager: null, blockedChannels: [] });
 });
+
+test('decorate: can change the displayed payload; returning nothing keeps the original', async () => {
+  const h = harness();
+  h.kit.registerBackgroundHandler({
+    decorate: async (n, payload) => (n.data.image ? { ...payload, android: { ...payload.android, largeIcon: n.data.image } } : undefined),
+  });
+  await h.handlers.background({ messageId: 'p1', data: { title: 'Pic', image: 'https://x/y.png' } });
+  await h.kit.setupPush(); // decorate set in index.js also applies to foreground messages
+  await h.handlers.message({ messageId: 'p2', data: { title: 'Plain' } });
+  assert.equal(h.displayed[0].android.largeIcon, 'https://x/y.png');
+  assert.equal(h.displayed[0].android.channelId, 'default', 'kit fields are still there');
+  assert.equal(h.displayed[1].title, 'Plain');
+  assert.equal(h.displayed[1].android.largeIcon, undefined);
+});
+
+test('onEvent: every Notifee event is forwarded with state and the normalized notification', async () => {
+  const h = harness();
+  const events = [];
+  h.kit.registerBackgroundHandler({ onEvent: (event, ctx) => { events.push([event.type, ctx.state, ctx.notification?.id ?? null, event.detail.pressAction?.id ?? null]); } });
+  const displayed = { id: 'n1', title: 'Hi', data: { _rnfnkId: 'm1' } };
+  await h.handlers.bgEvent({ type: 2, detail: { notification: displayed, pressAction: { id: 'reply' }, input: 'ok' } });
+  await h.kit.setupPush();
+  h.handlers.fgEvent({ type: EventType.DISMISSED, detail: { notification: displayed } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(events, [[2, 'background', 'm1', 'reply'], [0, 'foreground', 'm1', null]]);
+});
+
+test('onEvent: an error in a foreground handler goes to onError; taps still work', async () => {
+  const h = harness();
+  const errors = [];
+  const opens = [];
+  await h.kit.setupPush({ onEvent: () => { throw new Error('handler broke'); }, onError: (e) => errors.push(e.message), onOpen: (n) => { opens.push(n.id); } });
+  h.handlers.fgEvent({ type: EventType.PRESS, detail: { notification: { id: 'n', data: { _rnfnkId: 'm7' } } } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(opens, ['m7']);
+  assert.deepEqual(errors, ['handler broke']);
+});

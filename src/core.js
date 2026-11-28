@@ -58,7 +58,7 @@ export function createPushKit(deps) {
   const seenOpens = new Set(); // one tap can be reported by two APIs; deliver it once
   const channelsReady = new Set();
   // Shared by registerBackgroundHandler() and setupPush(): define channels once, in index.js.
-  const config = { channels: [DEFAULT_CHANNEL], defaultChannel: DEFAULT_CHANNEL.id, smallIcon: undefined, color: undefined };
+  const config = { channels: [DEFAULT_CHANNEL], defaultChannel: DEFAULT_CHANNEL.id, smallIcon: undefined, color: undefined, decorate: undefined, onEvent: undefined };
 
   function importanceOf(value) {
     if (typeof value === 'number') return value;
@@ -83,6 +83,8 @@ export function createPushKit(deps) {
     }
     if (options.smallIcon !== undefined) config.smallIcon = options.smallIcon;
     if (options.color !== undefined) config.color = options.color;
+    if (options.decorate !== undefined) config.decorate = options.decorate;
+    if (options.onEvent !== undefined) config.onEvent = options.onEvent;
   }
 
   /** Create every configured channel, so they all appear in the system settings from first launch. */
@@ -114,12 +116,22 @@ export function createPushKit(deps) {
     const smallIcon = channel.smallIcon ?? config.smallIcon;
     if (smallIcon) android.smallIcon = smallIcon;
     if (config.color) android.color = config.color;
-    await notifee.displayNotification({
+    const payload = {
       title: notification.title ?? undefined,
       body: notification.body ?? undefined,
       data,
       android,
-    });
+    };
+    // Extension point: `decorate` may return a changed payload (images, actions, styles).
+    const decorated = config.decorate ? await config.decorate(notification, payload) : payload;
+    await notifee.displayNotification(decorated ?? payload);
+  }
+
+  /** Extension point: every Notifee event is also passed to `onEvent`, with the notification in this kit's shape. */
+  async function forwardEvent(event, state) {
+    if (!config.onEvent) return;
+    const notification = event?.detail?.notification ? normalizeDisplayed(event.detail.notification) : null;
+    await config.onEvent(event, { state, notification });
   }
 
   function emitOpen(notification, state) {
@@ -219,10 +231,12 @@ export function createPushKit(deps) {
       }
     });
 
-    notifee.onBackgroundEvent(async ({ type, detail }) => {
+    notifee.onBackgroundEvent(async (event) => {
+      const { type, detail } = event;
       if (type === EventType.PRESS && detail?.notification) {
         emitOpen(normalizeDisplayed(detail.notification), 'background');
       }
+      await forwardEvent(event, 'background');
     });
   }
 
@@ -288,10 +302,12 @@ export function createPushKit(deps) {
     }));
 
     // Tap on a notification this kit displayed, while the app is in the foreground.
-    unsubscribers.push(notifee.onForegroundEvent(({ type, detail }) => {
+    unsubscribers.push(notifee.onForegroundEvent((event) => {
+      const { type, detail } = event;
       if (type === EventType.PRESS && detail?.notification) {
         emitOpen(normalizeDisplayed(detail.notification), 'foreground');
       }
+      forwardEvent(event, 'foreground').catch(report);
     }));
 
     openListener = handleOpen;

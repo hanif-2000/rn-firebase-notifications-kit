@@ -261,6 +261,8 @@ Call once in `index.js`, before `AppRegistry.registerComponent`.
 | `channels` | `[{ id: 'default', name: 'General' }]` | Android channels. See [Channels](#channels-android). |
 | `defaultChannel` | first channel | Channel for messages that name none. |
 | `smallIcon`, `color` | — | Android small icon resource name and accent colour for every notification. |
+| `decorate(n, payload)` | — | Change the Notifee payload before display (image, actions, style). Return the new payload. |
+| `onEvent(event, { state, notification })` | — | Receives every Notifee event, e.g. action-button presses and dismissals. |
 | `display` | `true` | Show data-only messages as notifications. |
 | `onMessage(n, remoteMessage)` | — | Runs for every background / killed-state message, before it is displayed. Keep it short; Android gives a headless task limited time. |
 

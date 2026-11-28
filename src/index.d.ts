@@ -31,6 +31,13 @@ export interface PushConfig {
   smallIcon?: string;
   /** Android accent colour, e.g. '#17BE00'. */
   color?: string;
+  /**
+   * Change the Notifee payload before a notification is displayed (add an image, actions, a style).
+   * Return the new payload, or nothing to keep the original.
+   */
+  decorate?: (notification: PushNotification, payload: Record<string, any>) => Record<string, any> | void | Promise<Record<string, any> | void>;
+  /** Receives every Notifee event (action presses, dismissals, ...) in foreground and background. */
+  onEvent?: (event: { type: number; detail: Record<string, any> }, info: { state: 'foreground' | 'background'; notification: PushNotification | null }) => void | Promise<void>;
 }
 
 export type AppState = 'foreground' | 'background' | 'quit';
