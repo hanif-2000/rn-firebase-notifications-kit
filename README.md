@@ -295,6 +295,16 @@ Call once after the app mounts.
 
 TypeScript types are included.
 
+## Pro
+
+The free kit gets push working in every app state. **Pro** adds what most apps build next:
+
+- **Notification inbox** — saved history with read / unread state, a ready `<InboxScreen />` and a `useInbox()` hook
+- **Rich notifications** — images, action buttons, inline reply and chat-style stacking
+- **Server code** — a Node.js sender with auth, retry, dead-token cleanup and bulk sends
+
+Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Sponsors, unlimited apps, every update while you sponsor, and versions you received stay yours. **[Get Pro →](https://github.com/sponsors/hanif-2000)**
+
 ## Limits
 
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
