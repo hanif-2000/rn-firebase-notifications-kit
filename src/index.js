@@ -23,5 +23,8 @@ export const {
   getRestrictions,
   openBatterySettings,
   openPowerManagerSettings,
+  subscribeToTopic,
+  unsubscribeFromTopic,
+  syncTopics,
 } = kit;
 export { normalizeRemoteMessage, defaultResolveRoute, DEFAULT_CHANNEL } from './core.js';

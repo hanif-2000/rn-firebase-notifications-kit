@@ -348,8 +348,44 @@ export function createPushKit(deps) {
     };
   }
 
+  const TOPIC = /^[a-zA-Z0-9-_.~%]{1,900}$/;
+  function checkTopic(topic) {
+    if (typeof topic !== 'string' || !TOPIC.test(topic)) {
+      throw new Error(`"${topic}" is not a valid FCM topic. Use letters, numbers and - _ . ~ % only.`);
+    }
+  }
+
+  /** Subscribe this device to an FCM topic (e.g. 'offers'). Send to it with the topic name on your server. */
+  async function subscribeToTopic(topic) {
+    checkTopic(topic);
+    await fm.subscribeToTopic(messaging(), topic);
+  }
+
+  async function unsubscribeFromTopic(topic) {
+    checkTopic(topic);
+    await fm.unsubscribeFromTopic(messaging(), topic);
+  }
+
+  /**
+   * Make the device's subscriptions match `wanted` ({ topic: true/false }).
+   * Every topic is attempted; failures are returned instead of stopping the rest.
+   */
+  async function syncTopics(wanted) {
+    const failed = [];
+    for (const [topic, on] of Object.entries(wanted || {})) {
+      try {
+        if (on) await subscribeToTopic(topic);
+        else await unsubscribeFromTopic(topic);
+      } catch (error) {
+        failed.push({ topic, error });
+      }
+    }
+    return { failed };
+  }
+
   return {
     registerBackgroundHandler, setupPush,
+    subscribeToTopic, unsubscribeFromTopic, syncTopics,
     getPermission, requestPermission, openSettings,
     getRestrictions, openBatterySettings, openPowerManagerSettings,
   };

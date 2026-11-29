@@ -172,6 +172,22 @@ else if (r.batteryOptimized) openBatterySettings();
 if (r.blockedChannels.length) openSettings(r.blockedChannels[0]); // the user switched this channel off
 ```
 
+## Topics
+
+Send one message to everyone interested in something, without storing tokens per topic:
+
+```js
+import { subscribeToTopic, unsubscribeFromTopic, syncTopics } from 'rn-firebase-notifications-kit';
+
+await subscribeToTopic('offers');
+await unsubscribeFromTopic('offers');
+
+// Match a settings screen in one call; failures are returned, not thrown
+const { failed } = await syncTopics({ offers: true, news: false });
+```
+
+On your server, send to the topic name instead of a token. Topic names may use letters, numbers and `- _ . ~ %`.
+
 ## Install
 
 ```bash
@@ -292,6 +308,8 @@ Call once after the app mounts.
 | `openSettings(channelId?)` | Opens the app's notification settings, or one channel's |
 | `getRestrictions()` | `{ batteryOptimized, powerManager, blockedChannels }` (Android) |
 | `openBatterySettings()`, `openPowerManagerSettings()` | Open the matching Android settings screen |
+| `subscribeToTopic(topic)`, `unsubscribeFromTopic(topic)` | Manage this device's FCM topic subscriptions |
+| `syncTopics({ topic: boolean })` | Subscribe / unsubscribe several at once; returns `{ failed }` |
 
 TypeScript types are included.
 
@@ -302,6 +320,7 @@ The free kit gets push working in every app state. **Pro** adds what most apps b
 - **Notification inbox** — saved history with read / unread state, a ready `<InboxScreen />` and a `useInbox()` hook
 - **Rich notifications** — images, action buttons, inline reply and chat-style stacking
 - **Server code** — a Node.js sender with auth, retry, dead-token cleanup and bulk sends
+- **Preferences, quiet hours, badges, scheduled reminders, grouping and delivery / open tracking**
 
 Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Sponsors, unlimited apps, every update while you sponsor, and versions you received stay yours. **[Get Pro →](https://github.com/sponsors/hanif-2000)**
 
@@ -310,7 +329,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.
-- Local/scheduled notifications, topics, badges and rich media are not wrapped. Call Notifee or Firebase Messaging directly for those; they work alongside this kit.
+- Local/scheduled notifications, badges and rich media are not part of the free kit (they are in [Pro](#pro)), and you can always call Notifee or Firebase Messaging directly alongside it.
 
 This is an independent open-source project. It is not affiliated with or endorsed by Google, Firebase or Notifee.
 

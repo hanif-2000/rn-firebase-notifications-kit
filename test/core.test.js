@@ -20,6 +20,8 @@ function harness({ platform = 'android', permission = AuthorizationStatus.AUTHOR
     onTokenRefresh: on('tokenRefresh'),
     getInitialNotification: async () => fcmInitial,
     getToken: async () => { if (token instanceof Error) throw token; return token; },
+    subscribeToTopic: async (_m, t) => { if (t === 'broken') throw new Error('network'); (h.topics ??= []).push(['sub', t]); },
+    unsubscribeFromTopic: async (_m, t) => { (h.topics ??= []).push(['unsub', t]); },
   };
   const notifee = {
     createChannel: async (channel) => { h.channels.push(channel); return channel.id; },
@@ -470,4 +472,21 @@ test('onEvent: an error in a foreground handler goes to onError; taps still work
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(opens, ['m7']);
   assert.deepEqual(errors, ['handler broke']);
+});
+
+test('topics: subscribe, unsubscribe, and reject invalid names before calling Firebase', async () => {
+  const h = harness();
+  await h.kit.subscribeToTopic('offers');
+  await h.kit.unsubscribeFromTopic('offers');
+  assert.deepEqual(h.topics, [['sub', 'offers'], ['unsub', 'offers']]);
+  await assert.rejects(h.kit.subscribeToTopic('bad topic!'), /not a valid FCM topic/);
+  await assert.rejects(h.kit.subscribeToTopic(''), /not a valid FCM topic/);
+  assert.equal(h.topics.length, 2);
+});
+
+test('syncTopics: applies every topic and returns failures instead of stopping', async () => {
+  const h = harness();
+  const { failed } = await h.kit.syncTopics({ offers: true, news: false, broken: true, 'bad name': true });
+  assert.deepEqual(h.topics, [['sub', 'offers'], ['unsub', 'news']]);
+  assert.deepEqual(failed.map((f) => f.topic), ['broken', 'bad name']);
 });

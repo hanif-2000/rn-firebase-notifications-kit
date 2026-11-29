@@ -127,3 +127,9 @@ export function openBatterySettings(): Promise<void>;
 export function openPowerManagerSettings(): Promise<void>;
 export function normalizeRemoteMessage(remoteMessage: unknown): PushNotification;
 export function defaultResolveRoute(notification: PushNotification): Route | null;
+
+/** Subscribe this device to an FCM topic. Topic names: letters, numbers and - _ . ~ % only. */
+export function subscribeToTopic(topic: string): Promise<void>;
+export function unsubscribeFromTopic(topic: string): Promise<void>;
+/** Match subscriptions to `wanted` ({ topic: true/false }). Never throws; failures are returned. */
+export function syncTopics(wanted: Record<string, boolean>): Promise<{ failed: { topic: string; error: unknown }[] }>;
