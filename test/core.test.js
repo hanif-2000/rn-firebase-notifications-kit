@@ -220,6 +220,7 @@ test('token: delivered now and on refresh; failure goes to onError and does not 
   const tokens = [];
   const result = await h.kit.setupPush({ onToken: (t) => tokens.push(t) });
   h.handlers.tokenRefresh('tok-2');
+  await new Promise((resolve) => setTimeout(resolve, 0)); // tokens are delivered one at a time, asynchronously
   assert.equal(result.token, 'tok-1');
   assert.deepEqual(tokens, ['tok-1', 'tok-2']);
 

@@ -38,6 +38,18 @@ export interface PushConfig {
   decorate?: (notification: PushNotification, payload: Record<string, any>) => Record<string, any> | void | Promise<Record<string, any> | void>;
   /** Receives every Notifee event (action presses, dismissals, ...) in foreground and background. */
   onEvent?: (event: { type: number; detail: Record<string, any> }, info: { state: 'foreground' | 'background'; notification: PushNotification | null }) => void | Promise<void>;
+  /** iOS sound for notifications this kit displays. Default 'default'; `null` for silent. */
+  iosSound?: string | null;
+  /**
+   * Where the kit keeps topic subscriptions and the Android "blocked" permission state across launches.
+   * Anything with AsyncStorage's getItem / setItem works. Without it, both are kept in memory only.
+   */
+  storage?: PushStorage | null;
+}
+
+export interface PushStorage {
+  getItem(key: string): string | null | undefined | Promise<string | null | undefined>;
+  setItem(key: string, value: string): void | Promise<void>;
 }
 
 export type AppState = 'foreground' | 'background' | 'quit';
@@ -45,8 +57,10 @@ export type AppState = 'foreground' | 'background' | 'quit';
 export interface BackgroundHandlerOptions extends PushConfig {
   /** Show data-only messages as notifications. Default true. */
   display?: boolean;
-  /** Runs for every background / killed-state message, before it is displayed. */
+  /** Runs for every background / killed-state message, before it is displayed. A failure here does not stop the display. */
   onMessage?: (notification: PushNotification, remoteMessage: unknown) => void | Promise<void>;
+  /** Errors from Firebase (e.g. no Firebase app configured), `onMessage` or display. Logged to the console when not set. */
+  onError?: (error: unknown) => void;
 }
 
 export interface NavigationRefLike {
@@ -84,11 +98,15 @@ export interface IosPermissionOptions {
 
 export interface SetupPushOptions extends PushConfig {
   /** A message arrived while the app is in the foreground. */
-  onNotification?: (notification: PushNotification, remoteMessage: unknown) => void;
-  /** The user tapped a notification. Return `false` to skip automatic navigation for this tap. */
-  onOpen?: (notification: PushNotification, info: { state: AppState }) => void | boolean;
-  /** Called with the FCM token now and whenever it refreshes. */
-  onToken?: (token: string) => void;
+  onNotification?: (notification: PushNotification, remoteMessage: unknown) => void | Promise<void>;
+  /** The user tapped a notification. Return (or resolve to) `false` to skip automatic navigation for this tap. */
+  onOpen?: (notification: PushNotification, info: { state: AppState }) => void | boolean | Promise<void | boolean>;
+  /**
+   * Called with the FCM token now and whenever it changes. Calls run one at a time (a returned promise
+   * is awaited), the same token is not passed twice, and a token overtaken by a newer one is skipped.
+   */
+  onToken?: (token: string) => void | Promise<void>;
+  /** Every runtime error (Firebase, Notifee, your callbacks). Logged to the console when not set. */
   onError?: (error: unknown) => void;
   /** React Navigation container ref. When set, a tap opens `data.screen` with `data.params`. */
   navigationRef?: NavigationRefLike;
@@ -98,13 +116,46 @@ export interface SetupPushOptions extends PushConfig {
   requestPermission?: boolean | IosPermissionOptions;
   /** Show a notification for foreground messages. Default true. */
   showInForeground?: boolean;
+  /** Taps that arrived while no setupPush() was attached are replayed only if younger than this. Default 60000. */
+  pendingOpenMaxAgeMs?: number;
 }
 
 export interface SetupPushResult {
   granted: boolean;
-  permission: Permission;
+  /** null only when reading the permission failed (the error went to onError). */
+  permission: Permission | null;
   token: string | null;
   unsubscribe(): void;
+}
+
+/** setupPush() result: a promise you can also cancel before it resolves. */
+export interface SetupPushHandle extends Promise<SetupPushResult> {
+  /** Remove every listener; safe to call before the promise resolves and more than once. */
+  unsubscribe(): void;
+}
+
+export type UsePushNotificationsOptions = SetupPushOptions;
+
+export interface UsePushNotificationsState {
+  /** True once setup has finished. */
+  ready: boolean;
+  granted: boolean;
+  permission: Permission | null;
+  /** Latest FCM token, updated on refresh. */
+  token: string | null;
+}
+
+export interface SyncTopicsResult {
+  failed: { topic: string; error: unknown }[];
+  /** True when a newer syncTopics() call was made before this one started; the newer one wins. */
+  skipped: boolean;
+}
+
+export interface LogoutResult {
+  /** Topics that could not be unsubscribed. They are forgotten anyway. */
+  failed: { topic: string; error: unknown }[];
+  tokenDeleted: boolean;
+  tokenError: unknown | null;
 }
 
 export interface Restrictions {
@@ -117,8 +168,12 @@ export interface Restrictions {
 }
 
 export const DEFAULT_CHANNEL: PushChannel;
+/** How long (ms) a tap made before setupPush() attached is kept for replay by default. */
+export const PENDING_OPEN_MAX_AGE_MS: number;
 export function registerBackgroundHandler(options?: BackgroundHandlerOptions): void;
-export function setupPush(options?: SetupPushOptions): Promise<SetupPushResult>;
+export function setupPush(options?: SetupPushOptions): SetupPushHandle;
+/** React hook: runs setupPush once per mount, tears it down on unmount (StrictMode-safe), always calls your latest callbacks. */
+export function usePushNotifications(options?: UsePushNotificationsOptions): UsePushNotificationsState;
 export function getPermission(): Promise<Permission>;
 export function requestPermission(options?: IosPermissionOptions): Promise<Permission>;
 export function openSettings(channelId?: string): Promise<void>;
@@ -131,5 +186,11 @@ export function defaultResolveRoute(notification: PushNotification): Route | nul
 /** Subscribe this device to an FCM topic. Topic names: letters, numbers and - _ . ~ % only. */
 export function subscribeToTopic(topic: string): Promise<void>;
 export function unsubscribeFromTopic(topic: string): Promise<void>;
-/** Match subscriptions to `wanted` ({ topic: true/false }). Never throws; failures are returned. */
-export function syncTopics(wanted: Record<string, boolean>): Promise<{ failed: { topic: string; error: unknown }[] }>;
+/**
+ * Match subscriptions to `wanted` ({ topic: true/false }). Topics an earlier syncTopics() subscribed and that
+ * are missing from `wanted` are unsubscribed. Calls run one at a time; the newest wins. Never throws: failures
+ * are returned and retried when the next FCM token arrives.
+ */
+export function syncTopics(wanted: Record<string, boolean>): Promise<SyncTopicsResult>;
+/** Sign-out: unsubscribe every topic syncTopics() subscribed, forget them, and delete the FCM token. Never throws. */
+export function logout(options?: { deleteToken?: boolean }): Promise<LogoutResult>;
