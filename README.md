@@ -15,6 +15,8 @@
 
 Firebase push notifications for React Native in **two calls**: foreground, background and killed state, Android channels, permissions on both platforms, and **tap-to-navigate** — plus a `doctor` command that checks your native setup.
 
+> **Status: not yet tested on a real device.** Every behaviour is covered by unit tests that drive the kit with fake Firebase and Notifee objects, and the native calls were checked against the React Native Firebase, Notifee and Firebase iOS SDK sources — but no release has been run on an Android or iOS phone yet. Please test on your own devices before relying on it, and [open an issue](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues) with what you find.
+
 ```js
 // index.js — above AppRegistry.registerComponent
 import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';
@@ -30,26 +32,35 @@ registerBackgroundHandler({
 
 ```js
 // App.js
-import { useEffect } from 'react';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
-import { setupPush } from 'rn-firebase-notifications-kit';
+import { usePushNotifications } from 'rn-firebase-notifications-kit';
 
 const navigationRef = createNavigationContainerRef();
 
 export default function App() {
-  useEffect(() => {
-    let stop;
-    setupPush({
-      navigationRef,                                            // tap → opens data.screen
-      onToken: (token) => api.saveDeviceToken(token),           // now, and on every refresh
-      onNotification: (n) => console.log('arrived', n.title),   // app is open
-    }).then((push) => { stop = push.unsubscribe; });
-    return () => stop?.();
-  }, []);
+  usePushNotifications({
+    navigationRef,                                            // tap → opens data.screen
+    onToken: (token) => api.saveDeviceToken(token),           // now, and on every change
+    onNotification: (n) => console.log('arrived', n.title),   // app is open
+    onError: (error) => console.warn(error),                  // anything that went wrong
+  });
 
   return <NavigationContainer ref={navigationRef}>{/* screens */}</NavigationContainer>;
 }
 ```
+
+The hook sets everything up once per mount and removes it on unmount — also when the component unmounts before setup has finished, so React StrictMode's double mount leaves exactly one set of listeners. It always calls the latest callbacks you pass, so inline functions are fine.
+
+Not using the hook? `setupPush()` returns a promise that you can cancel before it resolves:
+
+```js
+useEffect(() => {
+  const push = setupPush({ navigationRef, onToken: saveToken });
+  return () => push.unsubscribe(); // safe even if setup has not finished yet
+}, []);
+```
+
+Do **not** store `unsubscribe` from inside `.then(...)` and call it in the cleanup: if the cleanup runs first, the listeners leak (this was the 0.3.0 README example).
 
 It is a thin layer over [React Native Firebase Messaging](https://rnfirebase.io/messaging/usage) and [Notifee](https://notifee.app). You still install and configure those; this package wires them together correctly.
 
@@ -74,7 +85,13 @@ This package handles all of that.
 | **Background** | Shown by the OS, or by this kit for data-only messages | `onOpen(n, { state: 'background' })` |
 | **Killed** | Shown by the OS, or by this kit for data-only messages | App starts, then `onOpen(n, { state: 'quit' })` |
 
-Each tap is delivered **once**, even when two native APIs report it. Taps that happen before your UI has mounted are queued and delivered when `setupPush` attaches.
+Each tap is delivered **once**, even when two native APIs report it (taps without any message id are de-duplicated by their content for 5 seconds).
+
+Who receives a tap:
+
+- With several `setupPush()` instances attached, the **newest** one receives taps. When it unsubscribes, the next newest takes over; one instance unsubscribing never cuts off another.
+- A tap that arrives while **no** instance is attached (for example a background-event tap before your UI mounts) is queued. The next instance that attaches receives it **once**, and only if it is younger than `pendingOpenMaxAgeMs` (default 60 seconds); older queued taps are dropped so a later screen never jumps to a stale notification.
+- The tap that launched the app from the killed state is read by `setupPush` itself, so it does not depend on the queue.
 
 Every callback receives the same shape:
 
@@ -156,8 +173,13 @@ if (permission.status === 'blocked') showBanner({ onPress: () => openSettings() 
 What happens on each platform:
 
 - **iOS** — one system prompt, ever. `requestPermission({ provisional: true })` (or `setupPush({ requestPermission: { provisional: true } })`) skips the prompt and delivers quietly. Other flags: `alert`, `badge`, `sound`, `criticalAlert`, `carPlay`, `announcement`.
-- **Android 13+** — the runtime `POST_NOTIFICATIONS` prompt. After the user declines twice Android stops showing it and the status becomes `blocked`.
+- **Android 13+** — the runtime `POST_NOTIFICATIONS` prompt. After the user declines twice Android stops showing it and the status becomes `blocked`. Calls made at the same time share one prompt.
 - **Android 12 and older** — there is no prompt; notifications are on unless the user turned them off in settings (`blocked`).
+
+**Android 13+: what `getPermission()` can and cannot know.** Android offers no way to ask "has the user blocked the prompt?" without showing it: React Native's `PermissionsAndroid.check()` only answers granted / not granted, and the "never ask again" answer only comes back from `request()`. So the kit remembers what the last prompt answered:
+
+- After `requestPermission()` returned `blocked`, `getPermission()` also returns `blocked` — for the rest of the session, and across app launches when you pass a `storage` adapter (see [Storage](#storage)).
+- If the app never prompted (or the remembered answer is gone, e.g. after a reinstall without storage), `getPermission()` returns `denied` with `canAsk: true`. When the prompt is in fact blocked, the next `requestPermission()` returns `blocked` at once, without showing anything — so always check its result, as in the example above.
 
 ### When permission is granted but nothing arrives (Android)
 
@@ -184,9 +206,41 @@ await unsubscribeFromTopic('offers');
 
 // Match a settings screen in one call; failures are returned, not thrown
 const { failed } = await syncTopics({ offers: true, news: false });
+
+// On sign-out: unsubscribe what syncTopics() subscribed and delete the FCM token
+await logout();
 ```
 
+How `syncTopics` behaves:
+
+- It remembers what it subscribed. A topic it subscribed earlier that is **missing** from the next `wanted` object is unsubscribed, so `syncTopics({ offers: true })` after `syncTopics({ offers: true, news: true })` unsubscribes `news`. Topics you manage yourself with `subscribeToTopic` are not touched.
+- Calls run **one at a time** and the **newest call wins**: a call that is overtaken by a newer one before it starts is skipped and resolves with `skipped: true`.
+- A topic that fails (offline, or no FCM token yet — on iOS a topic change needs one) is returned in `failed` and **retried automatically** when the next FCM token arrives in `setupPush`. Invalid names are returned but not retried.
+- What it subscribed is kept in memory, and across launches when you configure [storage](#storage).
+
+`logout()` unsubscribes every topic `syncTopics` subscribed, forgets them, and deletes the FCM token (`logout({ deleteToken: false })` keeps it). It never throws; it returns `{ failed, tokenDeleted, tokenError }`. Unmount or unsubscribe `setupPush` first if you do not want `onToken` to receive the token Firebase may issue after deletion.
+
 On your server, send to the topic name instead of a token. Topic names may use letters, numbers and `- _ . ~ %`.
+
+## Storage
+
+Pass any AsyncStorage-like object (`getItem(key)`, `setItem(key, value)`, sync or async) once, in `index.js`:
+
+```js
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+registerBackgroundHandler({ channels: [/* ... */], storage: AsyncStorage });
+```
+
+The kit stores two small keys: the topics `syncTopics` subscribed (`rn-firebase-notifications-kit:topics`) and whether the Android 13+ prompt is blocked (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
+
+## Errors
+
+Every runtime error — Firebase not configured, a token that could not be fetched, a failing `onToken` / `onOpen` / `onNotification` (sync or async), a display that failed — goes to `onError`. Without `onError` it is logged with `console.error`; nothing is swallowed silently.
+
+- `setupPush` rejects **only** for invalid options (an unknown channel importance, a `defaultChannel` that is not a channel, a bad `storage`). Everything else resolves, with what could be set up.
+- `registerBackgroundHandler` never takes down app launch for a native problem such as a missing Firebase app: it logs the error (and passes it to its own `onError`) and still registers the Notifee background handler. Invalid options still throw, so you see them in development.
+- `onToken` calls run one at a time (a returned promise is awaited), the same token is never passed twice in a row, and a token that was overtaken by a newer one before its turn is skipped — a slow save of an old token cannot land after the new one.
 
 ## Install
 
@@ -280,22 +334,30 @@ Call once in `index.js`, before `AppRegistry.registerComponent`.
 | `decorate(n, payload)` | — | Change the Notifee payload before display (image, actions, style). Return the new payload. |
 | `onEvent(event, { state, notification })` | — | Receives every Notifee event, e.g. action-button presses and dismissals. |
 | `display` | `true` | Show data-only messages as notifications. |
-| `onMessage(n, remoteMessage)` | — | Runs for every background / killed-state message, before it is displayed. Keep it short; Android gives a headless task limited time. |
+| `onMessage(n, remoteMessage)` | — | Runs for every background / killed-state message, before it is displayed. Keep it short; Android gives a headless task limited time. If it throws, the notification is still shown. |
+| `onError(error)` | logs | Firebase / Notifee errors and errors from `onMessage`. |
+| `iosSound` | `'default'` | Sound for notifications this kit displays on iOS; `null` for silent. `decorate` can still change it per notification. |
+| `storage` | — | AsyncStorage-like object; see [Storage](#storage). |
 
-### `setupPush(options?)` → `Promise<{ granted, permission, token, unsubscribe }>`
+### `usePushNotifications(options?)` → `{ ready, granted, permission, token }`
 
-Call once after the app mounts.
+React hook around `setupPush`, with the same options. Setup runs once per mount; callbacks always use the latest function you passed (other options are read at mount). `token` updates when the FCM token changes.
+
+### `setupPush(options?)` → `Promise<{ granted, permission, token, unsubscribe }>` with `.unsubscribe()`
+
+Call after the app mounts, or use the hook. The returned promise has its own `unsubscribe()`, which you can call before it resolves.
 
 | Option | Default | Description |
 |---|---|---|
 | `onNotification(n, remoteMessage)` | — | A message arrived while the app is in the foreground. |
-| `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. Return `false` to skip automatic navigation. |
+| `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. Return `false` (or a promise of `false`) to skip automatic navigation. |
 | `navigationRef` | — | React Navigation container ref. A tap opens `data.screen` with `data.params`. |
 | `resolveRoute(n, { state })` | reads `data.screen` / `data.params` | Return `{ name, params }`, or `null` to stay put. |
-| `onToken(token)` | — | The FCM token, now and whenever it refreshes. |
-| `onError(error)` | — | Errors from token retrieval or from your callbacks. |
+| `onToken(token)` | — | The FCM token, now and whenever it changes. Calls are serialized and de-duplicated; see [Errors](#errors). |
+| `onError(error)` | logs | Every runtime error, including Firebase not being configured and your own callbacks failing. |
 | `requestPermission` | `true` | `true` asks now, `false` only reads the current state, an object passes iOS options such as `{ provisional: true }`. |
-| `showInForeground` | `true` | Show a notification for foreground messages. |
+| `showInForeground` | `true` | Show a notification for foreground messages. A message is shown once even if several instances are attached. |
+| `pendingOpenMaxAgeMs` | `60000` | How old a queued tap may be and still be delivered. See [What it does in each state](#what-it-does-in-each-state). |
 
 `granted` is `false` when the user declined. Listeners are still attached, so data messages keep arriving on Android.
 
@@ -309,9 +371,10 @@ Call once after the app mounts.
 | `getRestrictions()` | `{ batteryOptimized, powerManager, blockedChannels }` (Android) |
 | `openBatterySettings()`, `openPowerManagerSettings()` | Open the matching Android settings screen |
 | `subscribeToTopic(topic)`, `unsubscribeFromTopic(topic)` | Manage this device's FCM topic subscriptions |
-| `syncTopics({ topic: boolean })` | Subscribe / unsubscribe several at once; returns `{ failed }` |
+| `syncTopics({ topic: boolean })` | Match subscriptions to the object; returns `{ failed, skipped }`. See [Topics](#topics). |
+| `logout({ deleteToken? })` | Unsubscribes synced topics and deletes the FCM token; returns `{ failed, tokenDeleted, tokenError }` |
 
-TypeScript types are included.
+TypeScript types are included, also for `rn-firebase-notifications-kit/core` (the platform-free core, e.g. for tests) and `rn-firebase-notifications-kit/doctor`.
 
 ## Pro
 
@@ -326,6 +389,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 
 ## Limits
 
+- **Not yet tested on a real device** — see the status note at the top.
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

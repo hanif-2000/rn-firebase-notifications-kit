@@ -147,5 +147,5 @@ test('CLI exit codes: 0 healthy, 1 failures, 2 usage; --json is valid JSON', () 
   assert.equal(run('nonsense').status, 2);
   assert.equal(run('doctor', good, '--wat').status, 2);
   assert.equal(run('--help').status, 0);
-  assert.equal(run('--version').stdout.trim(), '0.3.0');
+  assert.equal(run('--version').stdout.trim(), JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
 });
