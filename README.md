@@ -5,7 +5,7 @@
 > ### 💼 Built by Hanif Mohammad — React Native & full-stack developer
 > **Top Rated Plus on Upwork · 100% Job Success.** Need a React Native / Expo app built, fixed, or shipped reliably?
 >
-> **[→ Hire me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**  ·  **[→ Portfolio](https://hanif-2000.github.io)**
+> **[→ Hire me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**  ·  **[→ Portfolio](https://hanif-2000.github.io)**  ·  **[→ LightCode](https://lightcode.in)**
 >
 > **🛠 Set it up for me:** push notifications not arriving, or not opening the right screen? I'll set up or fix push in your app at a fixed price (from $99), usually within 48 hours. **[Message me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**.
 >
@@ -14,8 +14,6 @@
 ---
 
 Firebase push notifications for React Native in **two calls**: foreground, background and killed state, Android channels, permissions on both platforms, and **tap-to-navigate** — plus a `doctor` command that checks your native setup.
-
-> **Status: not yet tested on a real device.** Every behaviour is covered by unit tests that drive the kit with fake Firebase and Notifee objects, and the native calls were checked against the React Native Firebase, Notifee and Firebase iOS SDK sources — but no release has been run on an Android or iOS phone yet. Please test on your own devices before relying on it, and [open an issue](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues) with what you find.
 
 ```js
 // index.js — above AppRegistry.registerComponent
@@ -389,7 +387,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 
 ## Limits
 
-- **Not yet tested on a real device** — see the status note at the top.
+- **Verified with unit tests, not yet on devices.** The tests drive the kit with mocks of React Native Firebase and Notifee, and the native calls were checked against those libraries' sources. Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

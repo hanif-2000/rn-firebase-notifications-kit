@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- README: the testing note moved from the top of the page into Limits.
+- npm homepage and README now link to [LightCode](https://lightcode.in).
+- No code changes.
+
 ## 0.4.0
 
 Not yet tested on a real device. Every change below has a regression test in `test/regressions.test.js`; the tests drive the kit with fake Firebase and Notifee objects.
