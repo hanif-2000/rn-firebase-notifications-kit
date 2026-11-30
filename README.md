@@ -285,6 +285,8 @@ rn-firebase-notifications-kit doctor · /work/my-app
 | `-v`, `--version` | Print the version |
 | `-h`, `--help` | Show help |
 
+With a `firebase.json` in the project root, `doctor` also reads its React Native Firebase settings: it warns when `messaging_ios_foreground_presentation_options` includes `alert`, `banner` or `list`, because iOS then shows its own banner for foreground messages and `setupPush` (with `showInForeground`) shows a second one.
+
 Exit code `0` when nothing failed, `1` when at least one check failed, `2` for a usage error — so it can run in CI. Bare React Native and prebuilt Expo projects are checked through `android/` and `ios/`; managed Expo projects through `app.json`.
 
 ## Sending messages
@@ -358,6 +360,8 @@ Call after the app mounts, or use the hook. The returned promise has its own `un
 | `pendingOpenMaxAgeMs` | `60000` | How old a queued tap may be and still be delivered. See [What it does in each state](#what-it-does-in-each-state). |
 
 `granted` is `false` when the user declined. Listeners are still attached, so data messages keep arriving on Android.
+
+On iOS, if `firebase.json` turns off `messaging_ios_auto_register_for_remote_messages`, `setupPush` registers the device with APNs before asking for the token (otherwise React Native Firebase rejects `getToken` as "unregistered"). With auto-registration on, it does nothing extra.
 
 ### Other functions
 

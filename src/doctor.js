@@ -138,6 +138,27 @@ function checkExpoManaged(root, add) {
 }
 
 /** Inspect a React Native project folder. Returns { checks, summary } and never throws for a missing file. */
+/** React Native Firebase settings in firebase.json (under the "react-native" key) that affect push. */
+function checkFirebaseJson(root, add) {
+  const raw = read(path.join(root, 'firebase.json'));
+  if (raw === null) return; // optional file; every setting has a default
+  let config;
+  try { config = JSON.parse(raw)?.['react-native'] ?? {}; } catch {
+    add('firebase-json', 'warn', 'firebase.json is valid JSON', 'React Native Firebase cannot read it, so its settings are ignored.', 'Fix the JSON syntax in firebase.json.');
+    return;
+  }
+  if (config.messaging_ios_auto_register_for_remote_messages === false) {
+    add('ios-auto-register', 'pass', 'iOS remote-message registration is handled',
+      'Auto-registration is off in firebase.json; setupPush() registers the device with APNs before asking for a token.', null);
+  }
+  const shown = ['alert', 'banner', 'list'];
+  const options = config.messaging_ios_foreground_presentation_options;
+  const osShows = Array.isArray(options) && options.some((o) => shown.includes(o));
+  add('ios-foreground-presentation', osShows ? 'warn' : 'pass', 'iOS shows each foreground notification once',
+    osShows ? 'messaging_ios_foreground_presentation_options makes iOS show its own banner for foreground messages with a notification payload, and setupPush() (showInForeground: true) shows another one.' : null,
+    osShows ? 'Remove "alert", "banner" and "list" from messaging_ios_foreground_presentation_options in firebase.json, or pass showInForeground: false to setupPush().' : null);
+}
+
 export function runDoctor(projectDir) {
   const root = path.resolve(projectDir);
   const pkgRaw = read(path.join(root, 'package.json'));
@@ -152,7 +173,7 @@ export function runDoctor(projectDir) {
   const hasAndroid = exists(path.join(root, 'android'));
   const hasIos = exists(path.join(root, 'ios'));
   if (hasAndroid) checkAndroid(root, add);
-  if (hasIos) checkIos(root, add);
+  if (hasIos) { checkIos(root, add); checkFirebaseJson(root, add); }
   if (!hasAndroid && !hasIos) checkExpoManaged(root, add);
 
   const count = (status) => checks.filter((c) => c.status === status).length;

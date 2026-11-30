@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- **iOS: token when auto-registration is off.** If `firebase.json` sets `messaging_ios_auto_register_for_remote_messages: false`, `setupPush` now registers the device with APNs before calling `getToken`. Before, `getToken` was rejected as "unregistered" and the token stayed `null`. It only registers when the device is not registered yet, so apps with auto-registration on see no change (and no React Native Firebase warning).
+- **doctor reads `firebase.json`.** It warns when `messaging_ios_foreground_presentation_options` includes `alert`, `banner` or `list`, which makes iOS show each foreground notification twice (once by iOS, once by the kit); invalid JSON is reported too.
+
 ## 0.4.1
 
 - README: the testing note moved from the top of the page into Limits.

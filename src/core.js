@@ -531,6 +531,15 @@ export function createPushKit(deps) {
         }
       }
 
+      // iOS with `messaging_ios_auto_register_for_remote_messages: false` in firebase.json:
+      // getToken() rejects with "unregistered" until the app has registered with APNs.
+      // Only called when not registered: with auto-registration on, RNFB logs a warning for it.
+      if (m && instance.active && platform === 'ios' && typeof fm.isDeviceRegisteredForRemoteMessages === 'function') {
+        try {
+          if (fm.isDeviceRegisteredForRemoteMessages(m) === false) await fm.registerDeviceForRemoteMessages(m);
+        } catch (error) { report(error); }
+      }
+
       let token = null;
       if (m && instance.active) {
         const refreshesBefore = refreshCount;

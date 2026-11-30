@@ -28,6 +28,12 @@ function harness(o = {}) {
     unsubscribeFromTopic: o.unsubscribe ?? (async (_m, t) => { h.calls.push(`unsub ${t}`); }),
     deleteToken: o.deleteToken ?? (async () => { h.calls.push('deleteToken'); }),
   };
+  // Optional, like RNFB: a boolean getter (Android always true) and a register call.
+  if (o.registered !== undefined) {
+    fm.isDeviceRegisteredForRemoteMessages = () => { h.calls.push('isRegistered'); return o.registered; };
+    fm.registerDeviceForRemoteMessages = o.register ?? (async () => { h.calls.push('register'); });
+  }
+  if (o.getTokenRecord) fm.getToken = async () => { h.calls.push('getToken'); return 'tok-ios'; };
   const notifee = {
     createChannel: async (c) => c.id,
     displayNotification: async (n) => { h.displayed.push(n); },
@@ -456,4 +462,39 @@ test('topic names: ":" "@" "/" and spaces are rejected, the FCM character set is
   const h = harness();
   const { failed } = await h.kit.syncTopics({ 'a:b': true, 'a@b': true, 'a/b': true, 'a b': true, 'ok-1_2.~%': true });
   assert.deepEqual(failed.map((f) => f.topic), ['a:b', 'a@b', 'a/b', 'a b']);
+});
+
+// ---- 0.4.2: iOS registration when firebase.json turns auto-registration off ---------------
+
+test('iOS: an unregistered device is registered with APNs before getToken', async () => {
+  const tokens = [];
+  const h = harness({ platform: 'ios', registered: false, getTokenRecord: true });
+  await h.kit.setupPush({ onToken: (t) => { tokens.push(t); } });
+  await flush();
+  const order = h.calls.filter((c) => ['isRegistered', 'register', 'getToken'].includes(c));
+  assert.deepEqual(order, ['isRegistered', 'register', 'getToken']);
+  assert.deepEqual(tokens, ['tok-ios']);
+});
+
+test('iOS: an already registered device is not registered again (RNFB would log a warning)', async () => {
+  const h = harness({ platform: 'ios', registered: true, getTokenRecord: true });
+  await h.kit.setupPush({});
+  assert.ok(h.calls.includes('isRegistered'));
+  assert.ok(!h.calls.includes('register'));
+  assert.ok(h.calls.includes('getToken'));
+});
+
+test('Android never calls the iOS registration APIs', async () => {
+  const h = harness({ platform: 'android', registered: false, getTokenRecord: true });
+  await h.kit.setupPush({});
+  assert.ok(!h.calls.includes('isRegistered') && !h.calls.includes('register'));
+  assert.ok(h.calls.includes('getToken'));
+});
+
+test('iOS: a failing registration goes to onError and setup still asks for a token', async () => {
+  const errors = [];
+  const h = harness({ platform: 'ios', registered: false, getTokenRecord: true, register: async () => { throw new Error('APNs unavailable'); } });
+  await h.kit.setupPush({ onError: (e) => errors.push(e.message) });
+  assert.deepEqual(errors, ['APNs unavailable']);
+  assert.ok(h.calls.includes('getToken'));
 });
