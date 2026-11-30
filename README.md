@@ -85,6 +85,8 @@ This package handles all of that.
 
 Each tap is delivered **once**, even when two native APIs report it (taps without any message id are de-duplicated by their content for 5 seconds).
 
+One exception to the `state` column, on iOS only: a tap on a notification **this kit displayed** (a data-only message, or a foreground message) while the app was in the background is normally reported as `'foreground'`. Notifee chooses between its foreground and background event from the app state one second after the tap, and by then the app is active. Taps on notifications the OS displayed are not affected.
+
 Who receives a tap:
 
 - With several `setupPush()` instances attached, the **newest** one receives taps. When it unsubscribes, the next newest takes over; one instance unsubscribing never cuts off another.
@@ -140,7 +142,7 @@ Android does not let an app change a channel's importance or sound after it is c
 
 ## Permissions
 
-`setupPush` asks for permission by default and tells you where things stand:
+`setupPush` asks for permission by default and tells you where things stand. The prompt is the **last** step of setup: listeners are attached and the token is fetched first, so nothing waits for the user's answer.
 
 ```js
 const { permission } = await setupPush({ /* ... */ });
@@ -171,12 +173,20 @@ if (permission.status === 'blocked') showBanner({ onPress: () => openSettings() 
 What happens on each platform:
 
 - **iOS** — one system prompt, ever. `requestPermission({ provisional: true })` (or `setupPush({ requestPermission: { provisional: true } })`) skips the prompt and delivers quietly. Other flags: `alert`, `badge`, `sound`, `criticalAlert`, `carPlay`, `announcement`.
-- **Android 13+** — the runtime `POST_NOTIFICATIONS` prompt. After the user declines twice Android stops showing it and the status becomes `blocked`. Calls made at the same time share one prompt.
+- **Android 13+** — the runtime `POST_NOTIFICATIONS` prompt. After the user declines twice Android stops showing it and the status becomes `blocked`.
+  - `setupPush` shows the prompt only while the kit has seen **no answer** yet. After the user answered once, later `setupPush` calls only read the state; call `requestPermission()` yourself at a better moment for the second ask. The answer is remembered for the session, and across app launches when you pass a `storage` adapter (see [Storage](#storage)) — without `storage`, each launch asks once until the permission is granted or blocked.
+  - `setupPush({ repromptWhenDenied: true })` asks at every launch instead, until the permission is granted or blocked.
+  - When notifications are already allowed, `setupPush` does not call the prompt at all.
 - **Android 12 and older** — there is no prompt; notifications are on unless the user turned them off in settings (`blocked`).
+
+`requestPermission()` calls made at the same time share one prompt, and the options of the first call.
+
+`openSettings()` opens the app's notification settings on Android (or one channel's, with a channel id) and the app's page in the Settings app on iOS.
 
 **Android 13+: what `getPermission()` can and cannot know.** Android offers no way to ask "has the user blocked the prompt?" without showing it: React Native's `PermissionsAndroid.check()` only answers granted / not granted, and the "never ask again" answer only comes back from `request()`. So the kit remembers what the last prompt answered:
 
 - After `requestPermission()` returned `blocked`, `getPermission()` also returns `blocked` — for the rest of the session, and across app launches when you pass a `storage` adapter (see [Storage](#storage)).
+- A `storage` adapter that is configured after the first `getPermission()` call is still read.
 - If the app never prompted (or the remembered answer is gone, e.g. after a reinstall without storage), `getPermission()` returns `denied` with `canAsk: true`. When the prompt is in fact blocked, the next `requestPermission()` returns `blocked` at once, without showing anything — so always check its result, as in the example above.
 
 ### When permission is granted but nothing arrives (Android)
@@ -197,7 +207,7 @@ if (r.blockedChannels.length) openSettings(r.blockedChannels[0]); // the user sw
 Send one message to everyone interested in something, without storing tokens per topic:
 
 ```js
-import { subscribeToTopic, unsubscribeFromTopic, syncTopics } from 'rn-firebase-notifications-kit';
+import { subscribeToTopic, unsubscribeFromTopic, syncTopics, logout, refreshToken } from 'rn-firebase-notifications-kit';
 
 await subscribeToTopic('offers');
 await unsubscribeFromTopic('offers');
@@ -207,16 +217,25 @@ const { failed } = await syncTopics({ offers: true, news: false });
 
 // On sign-out: unsubscribe what syncTopics() subscribed and delete the FCM token
 await logout();
+
+// On the next sign-in: get a token again; it goes to onToken
+await refreshToken();
 ```
 
 How `syncTopics` behaves:
 
 - It remembers what it subscribed. A topic it subscribed earlier that is **missing** from the next `wanted` object is unsubscribed, so `syncTopics({ offers: true })` after `syncTopics({ offers: true, news: true })` unsubscribes `news`. Topics you manage yourself with `subscribeToTopic` are not touched.
 - Calls run **one at a time** and the **newest call wins**: a call that is overtaken by a newer one before it starts is skipped and resolves with `skipped: true`.
+- Only **changes** are sent to Firebase. A topic that an earlier `syncTopics` call already put in the wanted state is left alone, so calling it with the same object again makes no network calls. `syncTopics(wanted, { force: true })` sends every topic again, for when the subscriptions may have changed behind its back (for example after you deleted the token yourself).
 - A topic that fails (offline, or no FCM token yet — on iOS a topic change needs one) is returned in `failed` and **retried automatically** when the next FCM token arrives in `setupPush`. Invalid names are returned but not retried.
 - What it subscribed is kept in memory, and across launches when you configure [storage](#storage).
 
-`logout()` unsubscribes every topic `syncTopics` subscribed, forgets them, and deletes the FCM token (`logout({ deleteToken: false })` keeps it). It never throws; it returns `{ failed, tokenDeleted, tokenError }`. Unmount or unsubscribe `setupPush` first if you do not want `onToken` to receive the token Firebase may issue after deletion.
+`logout()` unsubscribes every topic `syncTopics` subscribed, forgets them, and deletes the FCM token (`logout({ deleteToken: false })` keeps it). It never throws; it returns `{ failed, tokenDeleted, tokenError }`.
+
+- A topic that could not be unsubscribed (offline) is returned in `failed` and is **not** forgotten: it is retried when the next FCM token arrives and on the next `syncTopics` call.
+- When the token was deleted, every attached `setupPush` forgets it: `onTokenRemoved()` runs and the hook's `token` becomes `null`.
+- Nothing fetches a new token by itself after that. Call `refreshToken()` when the next user signs in: it asks Firebase for the current token, passes it to `onToken` of every attached `setupPush` and resolves with it (it rejects when Firebase cannot provide one).
+- Unmount or unsubscribe `setupPush` first if you do not want `onToken` to receive a token Firebase may issue after deletion.
 
 On your server, send to the topic name instead of a token. Topic names may use letters, numbers and `- _ . ~ %`.
 
@@ -230,15 +249,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 registerBackgroundHandler({ channels: [/* ... */], storage: AsyncStorage });
 ```
 
-The kit stores two small keys: the topics `syncTopics` subscribed (`rn-firebase-notifications-kit:topics`) and whether the Android 13+ prompt is blocked (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
+The kit stores two small keys: the topics `syncTopics` subscribed and unsubscribed (`rn-firebase-notifications-kit:topics`) and what the Android 13+ prompt last answered (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
 
 ## Errors
 
-Every runtime error — Firebase not configured, a token that could not be fetched, a failing `onToken` / `onOpen` / `onNotification` (sync or async), a display that failed — goes to `onError`. Without `onError` it is logged with `console.error`; nothing is swallowed silently.
+Every runtime error — Firebase not configured, a token that could not be fetched, a failing `onToken` / `onOpen` / `onNotification` (sync or async), a display that failed, a `navigate()` that threw — goes to `onError`. Without `onError` it is logged with `console.error`, with `setupPush` and with the hook; nothing is swallowed silently.
 
 - `setupPush` rejects **only** for invalid options (an unknown channel importance, a `defaultChannel` that is not a channel, a bad `storage`). Everything else resolves, with what could be set up.
 - `registerBackgroundHandler` never takes down app launch for a native problem such as a missing Firebase app: it logs the error (and passes it to its own `onError`) and still registers the Notifee background handler. Invalid options still throw, so you see them in development.
 - `onToken` calls run one at a time (a returned promise is awaited), the same token is never passed twice in a row, and a token that was overtaken by a newer one before its turn is skipped — a slow save of an old token cannot land after the new one.
+- When `onToken` throws or rejects (your server could not be reached), the error goes to `onError` and the same token is offered again after 5 seconds, 30 seconds and 2 minutes. After that it is offered again on the next token refresh or the next `setupPush`.
 
 ## Install
 
@@ -287,6 +307,8 @@ rn-firebase-notifications-kit doctor · /work/my-app
 
 With a `firebase.json` in the project root, `doctor` also reads its React Native Firebase settings: it warns when `messaging_ios_foreground_presentation_options` includes `alert`, `banner` or `list`, because iOS then shows its own banner for foreground messages and `setupPush` (with `showInForeground`) shows a second one.
 
+The background-handler check reads the entry file and the project files it imports (three levels deep), ignoring comments, so a handler registered in an imported module such as `./src/push` counts. When the import graph is larger than what was read and no handler was found, the check is a warning instead of a failure. The Gradle check also recognises the plugin when it is declared in `android/settings.gradle` or applied through a version-catalog alias (`alias(libs.plugins.google.services)` with a matching entry in `android/gradle/libs.versions.toml`); an alias it cannot match is a warning.
+
 Exit code `0` when nothing failed, `1` when at least one check failed, `2` for a usage error — so it can run in CI. Bare React Native and prebuilt Expo projects are checked through `android/` and `ios/`; managed Expo projects through `app.json`.
 
 ## Sending messages
@@ -304,6 +326,8 @@ What your server sends decides who displays the notification.
   }
 }
 ```
+
+When such a message arrives in the foreground on Android and React Native Firebase reports an image for it (`remoteMessage.notification.android.imageUrl`), the kit shows that image as the large icon and big picture. If Notifee cannot show the image, the notification is shown without it.
 
 **Data-only** — this kit displays it in every state, using `data.title` and `data.body`. Send it with high priority or Android may delay it.
 
@@ -353,15 +377,17 @@ Call after the app mounts, or use the hook. The returned promise has its own `un
 | `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. Return `false` (or a promise of `false`) to skip automatic navigation. |
 | `navigationRef` | — | React Navigation container ref. A tap opens `data.screen` with `data.params`. |
 | `resolveRoute(n, { state })` | reads `data.screen` / `data.params` | Return `{ name, params }`, or `null` to stay put. |
-| `onToken(token)` | — | The FCM token, now and whenever it changes. Calls are serialized and de-duplicated; see [Errors](#errors). |
+| `onToken(token)` | — | The FCM token, now and whenever it changes. Calls are serialized, de-duplicated and retried when they fail; see [Errors](#errors). |
+| `onTokenRemoved()` | — | `logout()` deleted the token. See [Topics](#topics). |
 | `onError(error)` | logs | Every runtime error, including Firebase not being configured and your own callbacks failing. |
-| `requestPermission` | `true` | `true` asks now, `false` only reads the current state, an object passes iOS options such as `{ provisional: true }`. |
-| `showInForeground` | `true` | Show a notification for foreground messages. A message is shown once even if several instances are attached. |
+| `requestPermission` | `true` | `true` asks during setup (as its last step), `false` only reads the current state, an object passes iOS options such as `{ provisional: true }`. On Android 13+ setup asks only while no answer is known; see [Permissions](#permissions). |
+| `repromptWhenDenied` | `false` | Android 13+: `true` shows the prompt at every `setupPush` until the permission is granted or blocked. |
+| `showInForeground` | `true` | Show a notification for foreground messages. A message is shown once even if several instances are attached (messages without any id are matched by their content for 5 seconds). |
 | `pendingOpenMaxAgeMs` | `60000` | How old a queued tap may be and still be delivered. See [What it does in each state](#what-it-does-in-each-state). |
 
 `granted` is `false` when the user declined. Listeners are still attached, so data messages keep arriving on Android.
 
-On iOS, if `firebase.json` turns off `messaging_ios_auto_register_for_remote_messages`, `setupPush` registers the device with APNs before asking for the token (otherwise React Native Firebase rejects `getToken` as "unregistered"). With auto-registration on, it does nothing extra.
+On iOS, if `firebase.json` sets `messaging_ios_auto_register_for_remote_messages` to `false`, `setupPush` registers the device with APNs before asking for the token (otherwise React Native Firebase rejects `getToken` as "unregistered"). It reads the setting from React Native Firebase's own copy of `firebase.json`; when the setting is `true` or missing, `setupPush` never calls `registerDeviceForRemoteMessages`. APNs can take several seconds to answer, so `setupPush` waits at most 3 seconds for the registration: after that it resolves with `token: null`, and the token goes to `onToken` when it arrives.
 
 ### Other functions
 
@@ -369,14 +395,15 @@ On iOS, if `firebase.json` turns off `messaging_ios_auto_register_for_remote_mes
 |---|---|
 | `getPermission()` | `{ status, granted, canAsk }` without prompting |
 | `requestPermission(iosOptions?)` | `{ status, granted, canAsk }` after prompting |
-| `openSettings(channelId?)` | Opens the app's notification settings, or one channel's |
+| `openSettings(channelId?)` | Opens the app's notification settings, or one channel's (Android); the app's page in Settings (iOS) |
 | `getRestrictions()` | `{ batteryOptimized, powerManager, blockedChannels }` (Android) |
 | `openBatterySettings()`, `openPowerManagerSettings()` | Open the matching Android settings screen |
 | `subscribeToTopic(topic)`, `unsubscribeFromTopic(topic)` | Manage this device's FCM topic subscriptions |
-| `syncTopics({ topic: boolean })` | Match subscriptions to the object; returns `{ failed, skipped }`. See [Topics](#topics). |
+| `syncTopics({ topic: boolean }, { force? })` | Match subscriptions to the object; returns `{ failed, skipped }`. See [Topics](#topics). |
 | `logout({ deleteToken? })` | Unsubscribes synced topics and deletes the FCM token; returns `{ failed, tokenDeleted, tokenError }` |
+| `refreshToken()` | Fetches the FCM token again and passes it to `onToken` (unless `onToken` already has that token); resolves with the token |
 
-TypeScript types are included, also for `rn-firebase-notifications-kit/core` (the platform-free core, e.g. for tests) and `rn-firebase-notifications-kit/doctor`.
+TypeScript types are included, also for `rn-firebase-notifications-kit/core` (the platform-free core, e.g. for tests) and `rn-firebase-notifications-kit/doctor`; the sub-paths resolve with `moduleResolution` `bundler`, `node16` and the older `node`. `remoteMessage` is typed as React Native Firebase's `RemoteMessage`.
 
 ## Pro
 

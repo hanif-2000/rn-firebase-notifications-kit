@@ -14,6 +14,10 @@ const ANONYMOUS_OPEN_DEDUPE_MS = 5_000;
 const MAX_REMEMBERED_IDS = 500;
 export const TOPICS_STORAGE_KEY = 'rn-firebase-notifications-kit:topics';
 export const PERMISSION_STORAGE_KEY = 'rn-firebase-notifications-kit:android-permission';
+/** After onToken failed, the same token is offered again after these delays; after the last one, not until the next refresh. */
+export const TOKEN_RETRY_DELAYS_MS = [5_000, 30_000, 120_000];
+/** How long setupPush() waits for an explicit APNs registration before it resolves without a token (the token still arrives through onToken). */
+export const IOS_REGISTRATION_WAIT_MS = 3_000;
 const LOG_PREFIX = '[rn-firebase-notifications-kit]';
 
 /** Turn an FCM RemoteMessage into the one shape every callback receives. */
@@ -91,6 +95,7 @@ export function createPushKit(deps) {
   let pendingOpens = []; // { notification, state, at }: taps that arrived while no instance was attached
   const seenOpens = new Map(); // key → time; one tap can be reported by two APIs, deliver it once
   const shownIds = new Set(); // foreground messages already displayed (two instances must not show one twice)
+  const shownAnonymous = new Map(); // content key → time, for foreground messages without any id
   const channelsReady = new Set();
   // Shared by registerBackgroundHandler() and setupPush(): define channels (and storage) once, in index.js.
   const config = { channels: [DEFAULT_CHANNEL], defaultChannel: DEFAULT_CHANNEL.id, smallIcon: undefined, color: undefined, iosSound: 'default', decorate: undefined, onEvent: undefined, storage: undefined };
@@ -151,7 +156,7 @@ export function createPushKit(deps) {
       ?? config.channels.find((c) => c.id === config.defaultChannel);
   }
 
-  async function display(notification) {
+  async function display(notification, { imageUrl } = {}) {
     await ensureChannels();
     const channel = channelFor(notification);
     const data = { ...notification.data };
@@ -166,11 +171,46 @@ export function createPushKit(deps) {
       data,
       android,
     };
+    // The message id is also the Notifee id: showing one message twice replaces it instead of stacking a copy.
+    if (notification.id) payload.id = String(notification.id);
     // Notifee plays no sound on iOS unless one is named. `iosSound: null` turns it off.
     if (platform === 'ios' && config.iosSound) payload.ios = { sound: config.iosSound };
-    // Extension point: `decorate` may return a changed payload (images, actions, styles).
-    const decorated = config.decorate ? await config.decorate(notification, payload) : payload;
-    await notifee.displayNotification(decorated ?? payload);
+    // The image FCM would have shown itself (`notification.android.imageUrl`), had the app been in the background.
+    const withImage = platform === 'android' && typeof imageUrl === 'string' && imageUrl !== '';
+    const build = async (useImage) => {
+      const next = { ...payload, android: { ...android } };
+      if (useImage) {
+        next.android.largeIcon = imageUrl;
+        const bigPicture = deps.AndroidStyle?.BIGPICTURE;
+        if (bigPicture !== undefined) next.android.style = { type: bigPicture, picture: imageUrl };
+      }
+      // Extension point: `decorate` may return a changed payload (images, actions, styles).
+      const decorated = config.decorate ? await config.decorate(notification, next) : next;
+      return decorated ?? next;
+    };
+    if (!withImage) { await notifee.displayNotification(await build(false)); return; }
+    try {
+      await notifee.displayNotification(await build(true));
+    } catch (error) {
+      // An image that cannot be loaded must not cost the user the notification itself.
+      logger.warn(LOG_PREFIX, 'could not show the notification image; showing the notification without it', error);
+      await notifee.displayNotification(await build(false));
+    }
+  }
+
+  /** True the first time a foreground message is seen: by id for good, by content for a few seconds when it has no id. */
+  function firstShowing(notification) {
+    if (notification.id) {
+      if (shownIds.has(notification.id)) return false;
+      boundedAdd(shownIds, notification.id);
+      return true;
+    }
+    const key = openKey(notification);
+    const at = shownAnonymous.get(key);
+    if (at !== undefined && now() - at < ANONYMOUS_OPEN_DEDUPE_MS) return false;
+    shownAnonymous.set(key, now());
+    if (shownAnonymous.size > MAX_REMEMBERED_IDS) shownAnonymous.delete(shownAnonymous.keys().next().value);
+    return true;
   }
 
   /** Extension point: every Notifee event is also passed to `onEvent`, with the notification in this kit's shape. */
@@ -209,9 +249,10 @@ export function createPushKit(deps) {
   const POST_NOTIFICATIONS = 'android.permission.POST_NOTIFICATIONS';
   // Android 13 (API 33) is the first version with a runtime notification permission.
   const hasRuntimePermission = platform === 'android' && Number(deps.apiLevel) >= 33 && Boolean(deps.PermissionsAndroid);
-  // Android cannot tell "never asked" from "blocked" without showing the prompt, so the kit remembers
-  // what the last prompt answered (in memory, and in `storage` when one is configured).
-  let androidBlocked = null; // null = unknown, true = 'never_ask_again', false = granted or 'denied'
+  // Android cannot tell "never asked" from "declined" or "blocked" without showing the prompt, so the kit
+  // remembers what the last prompt answered (in memory, and in `storage` when one is configured).
+  let androidAnswer = null; // null = no prompt answer known, else 'granted' | 'denied' | 'blocked'
+  let answerReadFrom = null; // the storage object the answer was last read from
   let permissionInFlight = null;
 
   const permissionResult = (status) => ({
@@ -231,14 +272,23 @@ export function createPushKit(deps) {
     try { await config.storage.setItem(key, value); } catch (error) { logger.warn(LOG_PREFIX, `could not write ${key}`, error); }
   }
 
-  async function rememberAndroidBlocked(blocked) {
-    androidBlocked = blocked;
-    await writeStorage(PERMISSION_STORAGE_KEY, blocked ? 'blocked' : 'askable');
+  async function rememberAndroidAnswer(answer) {
+    androidAnswer = answer;
+    // 'askable' (written by 0.4.0 / 0.4.1 for both granted and declined) is still what "granted" is stored as.
+    await writeStorage(PERMISSION_STORAGE_KEY, answer === 'granted' ? 'askable' : answer);
   }
 
-  async function isAndroidBlocked() {
-    if (androidBlocked === null) androidBlocked = (await readStorage(PERMISSION_STORAGE_KEY)) === 'blocked';
-    return androidBlocked;
+  /**
+   * What the last Android 13+ prompt answered, or null when the kit has not seen one.
+   * Read from storage until an answer is known, so a `storage` configured after the first call still counts.
+   */
+  async function lastAndroidAnswer() {
+    if (androidAnswer === null && config.storage && answerReadFrom !== config.storage) {
+      answerReadFrom = config.storage;
+      const saved = await readStorage(PERMISSION_STORAGE_KEY);
+      if (androidAnswer === null && (saved === 'blocked' || saved === 'denied')) androidAnswer = saved;
+    }
+    return androidAnswer;
   }
 
   async function statusFromSettings(settings) {
@@ -249,7 +299,7 @@ export function createPushKit(deps) {
     // iOS never prompts twice, and before Android 13 DENIED means notifications were switched off in settings.
     if (!hasRuntimePermission) return 'blocked';
     // Android 13+: 'blocked' only once a prompt answered 'never_ask_again'.
-    return (await isAndroidBlocked()) ? 'blocked' : 'denied';
+    return (await lastAndroidAnswer()) === 'blocked' ? 'blocked' : 'denied';
   }
 
   /** Current permission, without showing a prompt. */
@@ -258,7 +308,7 @@ export function createPushKit(deps) {
   }
 
   /**
-   * Ask for notification permission. Concurrent calls share one prompt.
+   * Ask for notification permission. Concurrent calls share one prompt (and the options of the first call).
    * iOS: pass `{ provisional: true }` for quiet delivery without a prompt, or any Notifee iOS permission flag.
    * Android 13+: shows the system prompt. Older Android has no prompt.
    */
@@ -267,9 +317,9 @@ export function createPushKit(deps) {
     permissionInFlight = (async () => {
       if (hasRuntimePermission) {
         const result = await deps.PermissionsAndroid.request(POST_NOTIFICATIONS);
-        await rememberAndroidBlocked(result === 'never_ask_again');
-        if (result === 'granted') return permissionResult('granted');
-        return permissionResult(result === 'never_ask_again' ? 'blocked' : 'denied');
+        const answer = result === 'granted' ? 'granted' : (result === 'never_ask_again' ? 'blocked' : 'denied');
+        await rememberAndroidAnswer(answer);
+        return permissionResult(answer);
       }
       const settings = platform === 'ios' ? await notifee.requestPermission(options) : await notifee.requestPermission();
       return permissionResult(await statusFromSettings(settings));
@@ -279,9 +329,38 @@ export function createPushKit(deps) {
     return permissionInFlight;
   }
 
-  /** Open this app's notification settings (for a channel, when a channel id is given). */
+  /**
+   * Open this app's notification settings (for a channel, when a channel id is given).
+   * iOS has no channels and Notifee's openNotificationSettings() does nothing there, so the app's
+   * page in the Settings app is opened through React Native's Linking instead.
+   */
   async function openSettings(channelId) {
+    if (platform === 'ios') {
+      if (typeof deps.Linking?.openSettings !== 'function') throw new Error('openSettings() needs React Native\'s Linking on iOS (pass `Linking` in deps).');
+      await deps.Linking.openSettings();
+      return;
+    }
     await notifee.openNotificationSettings(channelId);
+  }
+
+  // ---- iOS registration -------------------------------------------------------------------
+  /**
+   * iOS with `messaging_ios_auto_register_for_remote_messages: false` in firebase.json: getToken() rejects
+   * with "unregistered" until the app has registered with APNs. The setting is read from React Native
+   * Firebase's own copy of firebase.json (`messaging.firebaseJson`), exactly as its
+   * registerDeviceForRemoteMessages() does, so with auto-registration on (or unset) nothing is called.
+   * Returns null when there is nothing to do, else a promise that never rejects (errors go to `report`).
+   */
+  function registerIosIfNeeded(m, report) {
+    if (platform !== 'ios' || typeof fm.registerDeviceForRemoteMessages !== 'function') return null;
+    try {
+      if (m?.firebaseJson?.messaging_ios_auto_register_for_remote_messages !== false) return null;
+      if (typeof fm.isDeviceRegisteredForRemoteMessages === 'function' && fm.isDeviceRegisteredForRemoteMessages(m) !== false) return null;
+      return Promise.resolve(fm.registerDeviceForRemoteMessages(m)).then(() => {}, report);
+    } catch (error) {
+      report(error);
+      return null;
+    }
   }
 
   /**
@@ -365,6 +444,8 @@ export function createPushKit(deps) {
       navigationRef,
       resolveRoute = defaultResolveRoute,
       requestPermission: askPermission = true,
+      onTokenRemoved,
+      repromptWhenDenied = false,
       showInForeground = true,
       pendingOpenMaxAgeMs = PENDING_OPEN_MAX_AGE_MS,
     } = options;
@@ -374,6 +455,13 @@ export function createPushKit(deps) {
     const instance = {
       active: true,
       deliverOpen: (notification, info) => handleOpen(notification, info),
+      acceptToken: (token) => acceptToken(token),
+      /** logout() deleted the token: forget it, so the next one (even an equal string) is delivered again. */
+      clearToken() {
+        latestToken = null;
+        deliveredToken = null;
+        invoke(onTokenRemoved, [], report);
+      },
       unsubscribe() {
         if (!instance.active) return;
         instance.active = false;
@@ -394,7 +482,13 @@ export function createPushKit(deps) {
     // After a cold start the tap arrives before the navigator has mounted, so wait for it.
     function navigateWhenReady(route, attempt = 0) {
       if (!instance.active) return;
-      if (navigationRef.isReady()) { navigationRef.navigate(route.name, route.params); return; }
+      // Retries run from a timer: an error thrown here would otherwise be uncaught (fatal in a release build).
+      let ready;
+      try {
+        ready = navigationRef.isReady();
+        if (ready) navigationRef.navigate(route.name, route.params);
+      } catch (error) { report(error); return; }
+      if (ready) return;
       if (attempt >= NAVIGATION_MAX_ATTEMPTS) {
         report(new Error(`Navigation was not ready after ${(NAVIGATION_MAX_ATTEMPTS * NAVIGATION_RETRY_MS) / 1000}s; could not open "${route.name}". Is navigationRef passed to <NavigationContainer ref={...}>?`));
         return;
@@ -428,21 +522,61 @@ export function createPushKit(deps) {
     let latestToken = null;
     let deliveredToken = null;
     let refreshCount = 0;
-    function acceptToken(token) {
-      if (!token) return tokenChain;
-      latestToken = token;
-      retryPendingTopics().catch(logError); // topic changes that failed for lack of a token
+    function deliverToken(token, attempt) {
       tokenChain = tokenChain.then(async () => {
         if (!instance.active || token !== latestToken || token === deliveredToken || !onToken) return;
         deliveredToken = token;
         try {
           await onToken(token);
         } catch (error) {
-          deliveredToken = null; // let the same token be delivered again later
+          deliveredToken = null; // let the same token be delivered again
           report(error);
+          // Usually "the server could not be reached": offer the token again, a few times, further and further apart.
+          const delay = TOKEN_RETRY_DELAYS_MS[attempt];
+          if (delay !== undefined) schedule(() => { deliverToken(token, attempt + 1); }, delay);
         }
       });
       return tokenChain;
+    }
+
+    function acceptToken(token) {
+      if (!token) return tokenChain;
+      latestToken = token;
+      retryPendingTopics().catch(logError); // topic changes that failed for lack of a token
+      return deliverToken(token, 0);
+    }
+
+    async function fetchToken(m) {
+      const refreshesBefore = refreshCount;
+      try {
+        const fetched = await fm.getToken(m);
+        // A refresh that landed while getToken() was running is newer; keep it.
+        // onToken is not awaited here: setupPush does not wait for your server.
+        if (refreshCount === refreshesBefore) acceptToken(fetched);
+      } catch (error) { report(error); }
+    }
+
+    /** Fetch the token; on iOS with auto-registration off, register with APNs first. Never rejects. */
+    function startToken(m) {
+      const registration = registerIosIfNeeded(m, report);
+      if (!registration) return fetchToken(m);
+      // APNs can take up to 10 seconds to answer (React Native Firebase gives up then). setupPush waits
+      // only IOS_REGISTRATION_WAIT_MS; a token that arrives later still goes to onToken.
+      const fetched = registration.then(() => (instance.active ? fetchToken(m) : undefined));
+      return Promise.race([fetched, new Promise((resolve) => { schedule(resolve, IOS_REGISTRATION_WAIT_MS); })]);
+    }
+
+    /** The permission step of setupPush: prompt when asked to and when it makes sense, else only read. */
+    async function initialPermission() {
+      if (!askPermission || !instance.active) return getPermission();
+      if (hasRuntimePermission && !repromptWhenDenied) {
+        // Android 13+: the system prompt can be shown twice. Do not show it at every launch: once the kit
+        // has seen an answer, only an explicit requestPermission() (or repromptWhenDenied) asks again.
+        const current = await getPermission();
+        if (current.granted || (await lastAndroidAnswer()) !== null) return current;
+      }
+      // true → ask with defaults; an object → iOS options such as { provisional: true }.
+      return requestPermission(typeof askPermission === 'object' ? askPermission : {});
     }
 
     const promise = (async () => {
@@ -450,15 +584,8 @@ export function createPushKit(deps) {
 
       try { await ensureChannels(); } catch (error) { report(error); }
 
-      // true → ask with defaults; an object → iOS options such as { provisional: true }; false → only read the current state.
-      let permission = null;
-      try {
-        permission = askPermission && instance.active
-          ? await requestPermission(typeof askPermission === 'object' ? askPermission : {})
-          : await getPermission();
-      } catch (error) { report(error); }
-      const granted = Boolean(permission?.granted);
-
+      // Listeners, the launch tap and the token come first; the permission prompt comes last, because it
+      // can stay on screen for a long time and none of the rest needs its answer.
       let m = null;
       if (instance.active) {
         try { m = messaging(); } catch (error) { report(error); }
@@ -471,11 +598,8 @@ export function createPushKit(deps) {
             invoke(onNotification, [notification, remoteMessage], report);
             // FCM never shows a notification while the app is in the foreground.
             if (!showInForeground || !(notification.title || notification.body)) return;
-            if (notification.id) {
-              if (shownIds.has(notification.id)) return; // another setupPush instance already showed it
-              boundedAdd(shownIds, notification.id);
-            }
-            try { await display(notification); } catch (error) { report(error); }
+            if (!firstShowing(notification)) return; // another setupPush instance already showed it
+            try { await display(notification, { imageUrl: remoteMessage?.notification?.android?.imageUrl }); } catch (error) { report(error); }
           }));
           // Tap on an OS-displayed notification while the app was in the background.
           track(fm.onNotificationOpenedApp(m, (remoteMessage) => {
@@ -500,6 +624,9 @@ export function createPushKit(deps) {
       }
 
       if (instance.active) instances.push(instance); // from here on, taps come to this instance
+
+      // Started now, awaited at the end: the token does not wait for the launch tap or for the prompt.
+      const tokenTask = m && instance.active ? startToken(m) : Promise.resolve();
 
       // Did a notification tap launch the app from the killed state? Skipped when already
       // unsubscribed, so the next instance (StrictMode's second mount) reads it instead.
@@ -531,26 +658,13 @@ export function createPushKit(deps) {
         }
       }
 
-      // iOS with `messaging_ios_auto_register_for_remote_messages: false` in firebase.json:
-      // getToken() rejects with "unregistered" until the app has registered with APNs.
-      // Only called when not registered: with auto-registration on, RNFB logs a warning for it.
-      if (m && instance.active && platform === 'ios' && typeof fm.isDeviceRegisteredForRemoteMessages === 'function') {
-        try {
-          if (fm.isDeviceRegisteredForRemoteMessages(m) === false) await fm.registerDeviceForRemoteMessages(m);
-        } catch (error) { report(error); }
-      }
+      // true → ask now (see initialPermission); an object → iOS options; false → only read the current state.
+      let permission = null;
+      try { permission = await initialPermission(); } catch (error) { report(error); }
+      const granted = Boolean(permission?.granted);
 
-      let token = null;
-      if (m && instance.active) {
-        const refreshesBefore = refreshCount;
-        try {
-          const fetched = await fm.getToken(m);
-          // A refresh that landed while getToken() was running is newer; keep it.
-          // onToken is not awaited here: setupPush does not wait for your server.
-          if (refreshCount === refreshesBefore) acceptToken(fetched);
-        } catch (error) { report(error); }
-        token = latestToken;
-      }
+      await tokenTask;
+      const token = latestToken;
 
       return { granted, permission, token, unsubscribe: instance.unsubscribe };
     })();
@@ -578,7 +692,7 @@ export function createPushKit(deps) {
   }
 
   // What syncTopics() believes the device is subscribed to, plus changes that failed and are retried.
-  let topicState = null; // { subscribed: string[], pending: { [topic]: boolean } }
+  let topicState = null; // { subscribed: string[], unsubscribed: string[], pending: { [topic]: boolean } }
   let topicChain = Promise.resolve();
   let topicCalls = 0;
 
@@ -594,6 +708,8 @@ export function createPushKit(deps) {
     try { saved = JSON.parse((await readStorage(TOPICS_STORAGE_KEY)) || 'null'); } catch { saved = null; }
     topicState = {
       subscribed: Array.isArray(saved?.subscribed) ? saved.subscribed.filter((t) => typeof t === 'string') : [],
+      // Topics syncTopics() has unsubscribed, so an unchanged `false` is not sent to Firebase again.
+      unsubscribed: Array.isArray(saved?.unsubscribed) ? saved.unsubscribed.filter((t) => typeof t === 'string') : [],
       pending: saved?.pending && typeof saved.pending === 'object' ? { ...saved.pending } : {},
     };
     return topicState;
@@ -605,6 +721,7 @@ export function createPushKit(deps) {
   async function applyTopics(changes) {
     const failed = [];
     const subscribed = new Set(topicState.subscribed);
+    const unsubscribed = new Set(topicState.unsubscribed);
     for (const [topic, on] of changes) {
       try {
         checkTopic(topic);
@@ -616,7 +733,7 @@ export function createPushKit(deps) {
       try {
         if (on) await fm.subscribeToTopic(messaging(), topic);
         else await fm.unsubscribeFromTopic(messaging(), topic);
-        if (on) subscribed.add(topic); else subscribed.delete(topic);
+        if (on) { subscribed.add(topic); unsubscribed.delete(topic); } else { subscribed.delete(topic); unsubscribed.add(topic); }
         delete topicState.pending[topic];
       } catch (error) {
         failed.push({ topic, error });
@@ -624,6 +741,7 @@ export function createPushKit(deps) {
       }
     }
     topicState.subscribed = [...subscribed];
+    topicState.unsubscribed = [...unsubscribed];
     await saveTopics();
     return failed;
   }
@@ -632,9 +750,11 @@ export function createPushKit(deps) {
    * Make the device's subscriptions match `wanted` ({ topic: true/false }).
    * Topics this function subscribed earlier and that are missing from `wanted` are unsubscribed.
    * Calls run one at a time; a call that is overtaken by a newer one before it starts is skipped.
+   * Only changes are sent to Firebase: a topic already in the wanted state (as far as this function
+   * knows from its own earlier calls) is left alone. `{ force: true }` sends every topic again.
    * Failures are returned (never thrown) and retried on the next token or the next call.
    */
-  function syncTopics(wanted) {
+  function syncTopics(wanted, { force = false } = {}) {
     const call = ++topicCalls;
     return queueTopics(async () => {
       if (call !== topicCalls) return { failed: [], skipped: true };
@@ -642,7 +762,10 @@ export function createPushKit(deps) {
       const desired = new Map(Object.entries(wanted || {}).map(([topic, on]) => [topic, Boolean(on)]));
       for (const topic of state.subscribed) if (!desired.has(topic)) desired.set(topic, false);
       state.pending = {};
-      return { failed: await applyTopics([...desired]), skipped: false };
+      const on = new Set(state.subscribed);
+      const off = new Set(state.unsubscribed);
+      const changes = [...desired].filter(([topic, want]) => force || (want ? !on.has(topic) : !off.has(topic)));
+      return { failed: await applyTopics(changes), skipped: false };
     });
   }
 
@@ -658,6 +781,9 @@ export function createPushKit(deps) {
 
   /**
    * Sign-out helper: unsubscribe every topic syncTopics() subscribed, forget them, then delete the FCM token.
+   * A topic that could not be unsubscribed is not forgotten: it stays pending and is retried on the next
+   * token or the next syncTopics(). After the token is deleted every attached setupPush() forgets it
+   * (onTokenRemoved); call refreshToken() when the next user signs in.
    * Never throws; returns what failed.
    */
   function logout({ deleteToken = true } = {}) {
@@ -668,19 +794,36 @@ export function createPushKit(deps) {
       for (const topic of state.subscribed) {
         try { await fm.unsubscribeFromTopic(messaging(), topic); } catch (error) { failed.push({ topic, error }); }
       }
-      topicState = { subscribed: [], pending: {} };
+      const left = failed.map((f) => f.topic);
+      topicState = { subscribed: left, unsubscribed: [], pending: Object.fromEntries(left.map((topic) => [topic, false])) };
       await saveTopics();
       let tokenError = null;
       if (deleteToken) {
         try { await fm.deleteToken(messaging()); } catch (error) { tokenError = error; }
       }
-      return { failed, tokenDeleted: deleteToken && !tokenError, tokenError };
+      const tokenDeleted = deleteToken && !tokenError;
+      if (tokenDeleted) for (const instance of [...instances]) instance.clearToken();
+      return { failed, tokenDeleted, tokenError };
     });
+  }
+
+  /**
+   * Ask Firebase for the current FCM token and pass it to `onToken` of every attached setupPush().
+   * For the sign-in after a logout(): the deleted token is gone and nothing else asks for the new one.
+   * Resolves with the token; rejects when Firebase cannot provide one.
+   */
+  async function refreshToken() {
+    const m = messaging();
+    const registration = registerIosIfNeeded(m, logError);
+    if (registration) await registration;
+    const token = (await fm.getToken(m)) || null;
+    if (token) for (const instance of [...instances]) instance.acceptToken(token);
+    return token;
   }
 
   return {
     registerBackgroundHandler, setupPush,
-    subscribeToTopic, unsubscribeFromTopic, syncTopics, logout,
+    subscribeToTopic, unsubscribeFromTopic, syncTopics, logout, refreshToken,
     getPermission, requestPermission, openSettings,
     getRestrictions, openBatterySettings, openPowerManagerSettings,
   };
@@ -691,7 +834,7 @@ export function createPushKit(deps) {
  * Setup runs once per mount; callbacks always call the latest function you passed.
  * Unmounting (including StrictMode's test unmount) tears down even a setup that has not finished.
  */
-export function createUsePushNotifications(setupPush, react) {
+export function createUsePushNotifications(setupPush, react, logger = console) {
   const { useEffect, useRef, useState } = react;
   return function usePushNotifications(options = {}) {
     const latest = useRef(options);
@@ -706,7 +849,17 @@ export function createUsePushNotifications(setupPush, react) {
         ...initial,
         onNotification: call('onNotification'),
         onOpen: call('onOpen'),
-        onError: call('onError'),
+        // Always a function here, so setupPush's own "no onError → log" fallback never runs: log in its place.
+        onError: (error) => {
+          const onError = latest.current.onError;
+          if (onError) return onError(error);
+          logger.error(LOG_PREFIX, error);
+          return undefined;
+        },
+        onTokenRemoved: () => {
+          if (mounted) setState((s) => ({ ...s, token: null }));
+          return latest.current.onTokenRemoved?.();
+        },
         resolveRoute: (...args) => (latest.current.resolveRoute ?? defaultResolveRoute)(...args),
         onToken: (token) => {
           if (mounted) setState((s) => ({ ...s, token }));
@@ -715,7 +868,7 @@ export function createUsePushNotifications(setupPush, react) {
       });
       handle.then(
         (result) => { if (mounted) setState((s) => ({ ...s, ready: true, granted: result.granted, permission: result.permission, token: result.token ?? s.token })); },
-        (error) => { if (latest.current.onError) latest.current.onError(error); else console.error('[rn-firebase-notifications-kit]', error); },
+        (error) => { if (latest.current.onError) latest.current.onError(error); else logger.error(LOG_PREFIX, error); },
       );
       return () => { mounted = false; handle.unsubscribe(); };
     }, []);

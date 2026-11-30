@@ -5,6 +5,7 @@
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
+  "typesVersions": { "*": { "core": ["src/core.d.ts"], "doctor": ["src/doctor.d.ts"] } },
   "exports": {
     ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },
     "./core": { "types": "./src/core.d.ts", "default": "./src/core.js" },

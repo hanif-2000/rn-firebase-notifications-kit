@@ -404,7 +404,7 @@ test('permission (Android 12 and older): no runtime prompt; off in settings mean
 });
 
 test('setupPush returns the permission and never prompts when requestPermission is false', async () => {
-  const h = harness({ apiLevel: 34, androidPrompt: 'never_ask_again' });
+  const h = harness({ apiLevel: 34, permission: AuthorizationStatus.DENIED, androidPrompt: 'never_ask_again' });
   const result = await h.kit.setupPush();
   assert.equal(result.permission.status, 'blocked');
   assert.equal(result.granted, false);

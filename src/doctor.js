@@ -19,6 +19,58 @@ function findFiles(dir, test, depth = 4) {
   return found;
 }
 
+/** Source without comments, so a commented-out call or plugin line is not counted. `://` in URLs is left alone. */
+const stripComments = (source) => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+
+const HANDLER = /registerBackgroundHandler\s*\(|setBackgroundMessageHandler\s*\(/;
+const SOURCE_EXT = ['.js', '.jsx', '.ts', '.tsx'];
+const PLATFORM_EXT = ['', '.android', '.ios', '.native'];
+const MAX_IMPORT_DEPTH = 3;
+const MAX_IMPORT_FILES = 200;
+
+/** Relative module specifiers a source file imports (`import … from './x'`, `import './x'`, `require('./x')`). */
+function relativeImports(source) {
+  const pattern = /(?:\bimport\s+(?:[^'"]*?\sfrom\s+)?|\brequire\s*\(\s*|\bimport\s*\(\s*)['"](\.{1,2}\/[^'"]+)['"]/g;
+  return [...source.matchAll(pattern)].map((m) => m[1]);
+}
+
+/** The source file a relative specifier points at, the way Metro would look for it; null for assets and misses. */
+function resolveImport(fromFile, spec) {
+  const base = path.resolve(path.dirname(fromFile), spec);
+  const candidates = [];
+  if (SOURCE_EXT.includes(path.extname(base))) candidates.push(base);
+  for (const platform of PLATFORM_EXT) for (const ext of SOURCE_EXT) candidates.push(`${base}${platform}${ext}`);
+  for (const platform of PLATFORM_EXT) for (const ext of SOURCE_EXT) candidates.push(path.join(base, `index${platform}${ext}`));
+  return candidates.find((f) => exists(f) && fs.statSync(f).isFile()) ?? null;
+}
+
+/**
+ * Look for the background-handler call in the entry file and in the project files it imports
+ * (module-level code of an imported file runs in the headless task too).
+ * `complete` is false when the search stopped at its depth / file limit with imports left unread.
+ */
+function findBackgroundHandler(entry) {
+  const seen = new Set([entry]);
+  let level = [entry];
+  let complete = true;
+  for (let depth = 0; level.length > 0; depth++) {
+    const next = [];
+    for (const file of level) {
+      const source = stripComments(read(file) || '');
+      if (HANDLER.test(source)) return { file, complete: true };
+      for (const spec of relativeImports(source)) {
+        const target = resolveImport(file, spec);
+        if (!target || seen.has(target)) continue;
+        if (depth >= MAX_IMPORT_DEPTH || seen.size >= MAX_IMPORT_FILES) { complete = false; continue; }
+        seen.add(target);
+        next.push(target);
+      }
+    }
+    level = next;
+  }
+  return { file: null, complete };
+}
+
 const DEPS = ['@react-native-firebase/app', '@react-native-firebase/messaging', '@notifee/react-native'];
 
 function checkJs(root, pkg, add) {
@@ -35,11 +87,20 @@ function checkJs(root, pkg, add) {
       'Could not find the entry file (index.js) to check.', null);
     return;
   }
-  const source = read(entry) || '';
-  const ok = /registerBackgroundHandler\s*\(|setBackgroundMessageHandler\s*\(/.test(source);
-  add('entry', ok ? 'pass' : 'fail', 'Background handler is registered in the entry file',
-    ok ? null : `${path.relative(root, entry)} never registers a background handler, so messages that arrive while the app is in the background or killed are not handled on Android.`,
-    ok ? null : `Add to ${path.relative(root, entry)}, above AppRegistry.registerComponent:\n  import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';\n  registerBackgroundHandler();`);
+  const title = 'Background handler is registered in the entry file';
+  const name = path.relative(root, entry);
+  const fix = `Add to ${name}, above AppRegistry.registerComponent:\n  import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';\n  registerBackgroundHandler();`;
+  const { file, complete } = findBackgroundHandler(entry);
+  if (file === entry) add('entry', 'pass', title, null, null);
+  else if (file) add('entry', 'pass', title, `Found in ${path.relative(root, file)}, which ${name} imports.`, null);
+  else if (complete) {
+    add('entry', 'fail', title,
+      `Neither ${name} nor the project files it imports register a background handler, so messages that arrive while the app is in the background or killed are not handled on Android.`, fix);
+  } else {
+    // Not proven either way: the import graph is larger than what was read.
+    add('entry', 'warn', title,
+      `No background handler was found in ${name} or the files it imports (searched ${MAX_IMPORT_DEPTH} levels deep, up to ${MAX_IMPORT_FILES} files). It may be registered deeper; if it is not, background and killed-state messages are not handled on Android.`, fix);
+  }
 }
 
 function checkAndroid(root, add) {
@@ -50,8 +111,11 @@ function checkAndroid(root, add) {
     services ? null : 'Firebase cannot start on Android without it.',
     services ? null : 'Firebase console → Project settings → your Android app → download google-services.json into android/app/');
 
-  const appGradle = read(path.join(app, 'build.gradle')) ?? read(path.join(app, 'build.gradle.kts')) ?? '';
-  const rootGradle = read(path.join(root, 'android', 'build.gradle')) ?? read(path.join(root, 'android', 'build.gradle.kts')) ?? '';
+  const gradle = (...parts) => stripComments(read(path.join(root, 'android', ...parts)) ?? read(path.join(root, 'android', ...parts.slice(0, -1), `${parts.at(-1)}.kts`)) ?? '');
+  const appGradle = gradle('app', 'build.gradle');
+  const rootGradle = gradle('build.gradle');
+  const settingsGradle = gradle('settings.gradle');
+  const catalog = read(path.join(root, 'android', 'gradle', 'libs.versions.toml')) ?? '';
 
   if (services) {
     let packages = [];
@@ -74,11 +138,25 @@ function checkAndroid(root, add) {
   }
 
   const pluginId = 'com.google.gms.google-services';
-  const applied = appGradle.includes(pluginId);
-  const declared = rootGradle.includes('com.google.gms:google-services') || rootGradle.includes(pluginId);
-  add('android-plugin', applied && declared ? 'pass' : 'fail', 'Google services Gradle plugin is applied',
-    applied && declared ? null : [!declared && 'not declared in android/build.gradle', !applied && 'not applied in android/app/build.gradle'].filter(Boolean).join('; '),
-    applied && declared ? null : "android/build.gradle → classpath 'com.google.gms:google-services:<version>'\nandroid/app/build.gradle → apply plugin: 'com.google.gms.google-services'");
+  const artifact = 'com.google.gms:google-services';
+  // Version catalog (android/gradle/libs.versions.toml): `google-services = { id = "com.google.gms.google-services", … }`
+  // is applied as `alias(libs.plugins.google.services)`.
+  const aliases = [...catalog.matchAll(/^\s*([\w-]+)\s*=\s*\{[^}\n]*\bid\s*=\s*["']com\.google\.gms\.google-services["']/gm)]
+    .map((m) => `libs.plugins.${m[1].replace(/[-_]/g, '.')}`);
+  const usesAlias = (source) => aliases.some((alias) => source.includes(`alias(${alias})`) || source.includes(`alias ${alias}`));
+  const applied = appGradle.includes(pluginId) || usesAlias(appGradle);
+  // A catalog alias carries its own version, and so does `id("…") version "…"` in the app's plugins block.
+  const declared = rootGradle.includes(artifact) || rootGradle.includes(pluginId) || usesAlias(rootGradle)
+    || settingsGradle.includes(artifact) || settingsGradle.includes(pluginId)
+    || usesAlias(appGradle) || /com\.google\.gms\.google-services["']\s*\)?\s*version\b/.test(appGradle);
+  // An alias that looks like this plugin but could not be matched to a catalog entry: not proven either way.
+  const unknownAlias = !applied && /alias\s*\(?\s*libs\.plugins\.[\w.]*(google|gms)[\w.]*/i.test(appGradle);
+  const pluginOk = applied && declared;
+  add('android-plugin', pluginOk ? 'pass' : (unknownAlias ? 'warn' : 'fail'), 'Google services Gradle plugin is applied',
+    pluginOk ? null : (unknownAlias
+      ? 'android/app/build.gradle applies a version-catalog plugin alias that could not be matched to com.google.gms.google-services in android/gradle/libs.versions.toml, so this was not confirmed.'
+      : [!declared && 'not declared in android/build.gradle or android/settings.gradle', !applied && 'not applied in android/app/build.gradle'].filter(Boolean).join('; ')),
+    pluginOk ? null : "android/build.gradle → classpath 'com.google.gms:google-services:<version>'\nandroid/app/build.gradle → apply plugin: 'com.google.gms.google-services'");
 
   const manifest = read(path.join(app, 'src', 'main', 'AndroidManifest.xml'));
   if (manifest !== null) {
