@@ -17,7 +17,8 @@ function harness(o = {}) {
   const add = (name) => (_m, fn) => { h.listeners[name].push(fn); return () => { h.listeners[name] = h.listeners[name].filter((f) => f !== fn); }; };
   h.emit = (name, value) => Promise.all(h.listeners[name].map((fn) => fn(value)));
   const fm = {
-    getMessaging: o.getMessaging ?? (() => ({})),
+    // Like RNFB's messaging instance: `firebaseJson` is its parsed copy of the app's firebase.json.
+    getMessaging: o.getMessaging ?? (() => ({ firebaseJson: o.firebaseJson ?? {} })),
     setBackgroundMessageHandler: (_m, fn) => { h.background = fn; },
     onMessage: add('message'),
     onNotificationOpenedApp: add('opened'),
@@ -28,6 +29,12 @@ function harness(o = {}) {
     unsubscribeFromTopic: o.unsubscribe ?? (async (_m, t) => { h.calls.push(`unsub ${t}`); }),
     deleteToken: o.deleteToken ?? (async () => { h.calls.push('deleteToken'); }),
   };
+  // Optional, like RNFB: a boolean getter (Android always true) and a register call.
+  if (o.registered !== undefined) {
+    fm.isDeviceRegisteredForRemoteMessages = () => { h.calls.push('isRegistered'); return o.registered; };
+    fm.registerDeviceForRemoteMessages = o.register ?? (async () => { h.calls.push('register'); });
+  }
+  if (o.getTokenRecord) fm.getToken = async () => { h.calls.push('getToken'); return 'tok-ios'; };
   const notifee = {
     createChannel: async (c) => c.id,
     displayNotification: async (n) => { h.displayed.push(n); },
@@ -42,7 +49,7 @@ function harness(o = {}) {
   h.kit = createPushKit({
     fm, notifee, EventType, AndroidImportance, AuthorizationStatus,
     platform: o.platform ?? 'android', apiLevel: o.apiLevel ?? 34, PermissionsAndroid,
-    setTimeout: (fn) => setTimeout(fn, 0), now: () => h.clock, logger,
+    setTimeout: o.setTimeout ?? ((fn) => setTimeout(fn, 0)), now: () => h.clock, logger,
   });
   return h;
 }
@@ -98,7 +105,7 @@ test('R1: unsubscribe while setup is mid-way removes listeners attached after it
 });
 
 test('R1: a cancelled instance does not prompt for permission (StrictMode would otherwise ask twice)', async () => {
-  const h = harness({ apiLevel: 34 });
+  const h = harness({ apiLevel: 34, permission: AuthorizationStatus.DENIED });
   h.kit.setupPush({}).unsubscribe();
   await h.kit.setupPush({});
   assert.equal(h.prompts, 1);
@@ -241,7 +248,7 @@ test('R3: async onNotification rejection goes to onError', async () => {
 });
 
 test('R5: async onToken rejection reaches onError, no unhandled rejection', async () => {
-  const h = harness();
+  const h = harness({ setTimeout: () => {} }); // the retry timer (0.4.2) never fires in this test
   const errors = [];
   const unhandled = [];
   const onUnhandled = (e) => unhandled.push(e);
@@ -375,7 +382,7 @@ test('R8: syncTopics unsubscribes topics that were removed from `wanted`', async
   await h.kit.syncTopics({ offers: true, news: true });
   h.calls.length = 0;
   await h.kit.syncTopics({ offers: true });
-  assert.deepEqual(h.calls, ['sub offers', 'unsub news']);
+  assert.deepEqual(h.calls, ['unsub news']); // 0.4.2: 'offers' is unchanged, so it is not sent again
 });
 
 test('R8: the applied set is persisted through the storage adapter', async () => {
@@ -384,11 +391,11 @@ test('R8: the applied set is persisted through the storage adapter', async () =>
   const first = harness();
   first.kit.registerBackgroundHandler({ storage });
   await first.kit.syncTopics({ offers: true, news: true });
-  assert.deepEqual(JSON.parse(store.get(TOPICS_STORAGE_KEY)), { subscribed: ['offers', 'news'], pending: {} });
+  assert.deepEqual(JSON.parse(store.get(TOPICS_STORAGE_KEY)), { subscribed: ['offers', 'news'], unsubscribed: [], pending: {} });
   const second = harness(); // next app launch
   second.kit.registerBackgroundHandler({ storage });
   await second.kit.syncTopics({ news: true });
-  assert.deepEqual(second.calls, ['sub news', 'unsub offers']);
+  assert.deepEqual(second.calls, ['unsub offers']); // 'news' is known to be subscribed already
 });
 
 test('R8: storage must look like AsyncStorage', () => {
@@ -456,4 +463,40 @@ test('topic names: ":" "@" "/" and spaces are rejected, the FCM character set is
   const h = harness();
   const { failed } = await h.kit.syncTopics({ 'a:b': true, 'a@b': true, 'a/b': true, 'a b': true, 'ok-1_2.~%': true });
   assert.deepEqual(failed.map((f) => f.topic), ['a:b', 'a@b', 'a/b', 'a b']);
+});
+
+// ---- 0.4.2: iOS registration when firebase.json turns auto-registration off ---------------
+const AUTO_REGISTER_OFF = { messaging_ios_auto_register_for_remote_messages: false };
+
+test('iOS: an unregistered device is registered with APNs before getToken', async () => {
+  const tokens = [];
+  const h = harness({ platform: 'ios', firebaseJson: AUTO_REGISTER_OFF, registered: false, getTokenRecord: true });
+  await h.kit.setupPush({ onToken: (t) => { tokens.push(t); } });
+  await flush();
+  const order = h.calls.filter((c) => ['isRegistered', 'register', 'getToken'].includes(c));
+  assert.deepEqual(order, ['isRegistered', 'register', 'getToken']);
+  assert.deepEqual(tokens, ['tok-ios']);
+});
+
+test('iOS: an already registered device is not registered again (RNFB would log a warning)', async () => {
+  const h = harness({ platform: 'ios', firebaseJson: AUTO_REGISTER_OFF, registered: true, getTokenRecord: true });
+  await h.kit.setupPush({});
+  assert.ok(h.calls.includes('isRegistered'));
+  assert.ok(!h.calls.includes('register'));
+  assert.ok(h.calls.includes('getToken'));
+});
+
+test('Android never calls the iOS registration APIs', async () => {
+  const h = harness({ platform: 'android', registered: false, getTokenRecord: true });
+  await h.kit.setupPush({});
+  assert.ok(!h.calls.includes('isRegistered') && !h.calls.includes('register'));
+  assert.ok(h.calls.includes('getToken'));
+});
+
+test('iOS: a failing registration goes to onError and setup still asks for a token', async () => {
+  const errors = [];
+  const h = harness({ platform: 'ios', firebaseJson: AUTO_REGISTER_OFF, registered: false, getTokenRecord: true, register: async () => { throw new Error('APNs unavailable'); } });
+  await h.kit.setupPush({ onError: (e) => errors.push(e.message) });
+  assert.deepEqual(errors, ['APNs unavailable']);
+  assert.ok(h.calls.includes('getToken'));
 });

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.4.2
+
+Not yet tested on a real device. The fixes below come from an audit of this release against the React Native Firebase 23.7 and Notifee 9.1 sources; each has a regression test in `test/audit.test.js`.
+
+### Fixed
+
+- **iOS: token when auto-registration is off.** If `firebase.json` sets `messaging_ios_auto_register_for_remote_messages: false`, `setupPush` now registers the device with APNs before calling `getToken`. Before, `getToken` was rejected as "unregistered" and the token stayed `null`.
+  - The setting is read from React Native Firebase's own copy of `firebase.json` (`messaging.firebaseJson`). When it is `true` or missing, `registerDeviceForRemoteMessages` is never called, so there is no React Native Firebase warning.
+  - `setupPush` waits at most 3 seconds for the registration, then resolves with `token: null`; the token goes to `onToken` when it arrives.
+- **`usePushNotifications` without `onError` swallowed every runtime error.** It now logs them with `console.error`, as `setupPush` does.
+- **`openSettings()` did nothing on iOS** (Notifee's `openNotificationSettings` is Android-only). It now opens the app's page in the Settings app through React Native's `Linking`.
+- **The permission prompt held up everything else.** `setupPush` attached its listeners and fetched the token only after the prompt was answered. The prompt is now the last step.
+- **Android 13+: `setupPush` showed the permission prompt at every launch** while the status was `denied`. It now asks only while the kit has seen no answer; `repromptWhenDenied: true` restores asking at every launch. See "Changed".
+- **`logout()` left the deleted token in place.** The hook's `token` now becomes `null`, `onTokenRemoved()` runs, and the new `refreshToken()` delivers the next token to `onToken`, also when it is the same string.
+- **`logout()` forgot topics it could not unsubscribe.** They now stay pending and are retried on the next token or the next `syncTopics`.
+- **A `navigate()` (or `isReady()`) that threw on a cold-start retry** escaped from a timer as an uncaught error. It now goes to `onError`.
+- **A `storage` adapter configured after the first `getPermission()`** was never read for the Android "blocked" state.
+- **A foreground message without any id was shown once per `setupPush` instance.** It is now shown once (matched by content for 5 seconds).
+- **doctor**:
+  - A background handler registered in a file the entry file imports was reported as missing; a commented-out call counted as registered. The check now follows project imports three levels deep and ignores comments; when the import graph is larger than that, a miss is a warning.
+  - The Google services plugin applied through a version-catalog alias, or declared in `android/settings.gradle`, was reported as missing. A commented-out plugin line no longer counts.
+- **Types**:
+  - `resolveRoute` may return `undefined` (the code always accepted it).
+  - `/core` and `/doctor` types now resolve with `moduleResolution: "node"` (`typesVersions`).
+
+### Added
+
+- `refreshToken()`: fetches the FCM token again and passes it to `onToken` of every attached `setupPush`. For the sign-in after `logout()`.
+- `onTokenRemoved` option for `setupPush` / `usePushNotifications`.
+- `repromptWhenDenied` option for `setupPush` / `usePushNotifications` (Android 13+, default `false`).
+- `syncTopics(wanted, { force: true })`.
+- A failing `onToken` is retried with the same token after 5 seconds, 30 seconds and 2 minutes.
+- Foreground messages on Android: an image React Native Firebase reports as `notification.android.imageUrl` is shown as the large icon and big picture; if it cannot be shown, the notification appears without it.
+- **doctor reads `firebase.json`.** It warns when `messaging_ios_foreground_presentation_options` includes `alert`, `banner` or `list`, which makes iOS show each foreground notification twice (once by iOS, once by the kit); invalid JSON is reported too.
+
+### Changed
+
+- **Android 13+:** `setupPush` no longer prompts when notifications are already allowed, or after the user has answered the prompt once. Without a `storage` adapter the answer is remembered for the session only, so each launch asks once.
+- `syncTopics` sends only changes to Firebase; topics already in the wanted state are skipped. Use `{ force: true }` for the old behaviour.
+- The permission storage key now holds `denied` as well as `blocked` / `askable`; values written by 0.4.0 and 0.4.1 are still understood. The topics key gains an `unsubscribed` list.
+- Notifications the kit displays use the FCM message id as their Notifee id, so displaying one message twice replaces it instead of adding a copy.
+- Types: `remoteMessage` is `FirebaseMessagingTypes.RemoteMessage` (was `unknown`). `PushNotification.data` is `Record<string, string | object>` (was `Record<string, string>`): on iOS React Native Firebase passes non-string values through.
+
+### Documented, not changed
+
+- iOS: a tap on a notification the kit displayed while the app was in the background is normally reported with `state: 'foreground'`, because Notifee picks its event from the app state one second after the tap. See the README state table.
+- Concurrent `requestPermission()` calls share the options of the first call.
+
 ## 0.4.1
 
 - README: the testing note moved from the top of the page into Limits.

@@ -149,3 +149,21 @@ test('CLI exit codes: 0 healthy, 1 failures, 2 usage; --json is valid JSON', () 
   assert.equal(run('--help').status, 0);
   assert.equal(run('--version').stdout.trim(), JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
 });
+
+test('firebase.json: auto-registration off is handled; foreground banners that would double up warn; bad JSON warns', () => {
+  const off = runDoctor(project({ ...healthy(), 'firebase.json': JSON.stringify({ 'react-native': {
+    messaging_ios_auto_register_for_remote_messages: false,
+    messaging_ios_foreground_presentation_options: ['badge', 'sound'],
+  } }) }));
+  assert.equal(status(off, 'ios-auto-register'), 'pass');
+  assert.equal(status(off, 'ios-foreground-presentation'), 'pass');
+
+  const doubled = runDoctor(project({ ...healthy(), 'firebase.json': JSON.stringify({ 'react-native': {
+    messaging_ios_foreground_presentation_options: ['banner', 'sound'],
+  } }) }));
+  assert.equal(status(doubled, 'ios-foreground-presentation'), 'warn');
+  assert.equal(status(doubled, 'ios-auto-register'), undefined);
+
+  assert.equal(status(runDoctor(project({ ...healthy(), 'firebase.json': '{ nope' })), 'firebase-json'), 'warn');
+  assert.equal(status(runDoctor(project(healthy())), 'ios-foreground-presentation'), undefined); // no firebase.json: defaults
+});
