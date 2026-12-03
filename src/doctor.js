@@ -103,7 +103,7 @@ function checkJs(root, pkg, add) {
   }
 }
 
-function checkAndroid(root, add) {
+function checkAndroid(root, pkg, add) {
   const app = path.join(root, 'android', 'app');
   const servicesFile = path.join(app, 'google-services.json');
   const services = read(servicesFile);
@@ -161,9 +161,14 @@ function checkAndroid(root, add) {
   const manifest = read(path.join(app, 'src', 'main', 'AndroidManifest.xml'));
   if (manifest !== null) {
     const declaredPermission = manifest.includes('android.permission.POST_NOTIFICATIONS');
-    add('android-permission', declaredPermission ? 'pass' : 'warn', 'POST_NOTIFICATIONS permission is declared',
-      declaredPermission ? null : 'Not declared in your AndroidManifest.xml. A library may add it at build time; if the permission prompt never appears on Android 13+, this is why.',
-      declaredPermission ? null : '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />');
+    // Notifee's Android library declares POST_NOTIFICATIONS in its own manifest, which Gradle merges into the app.
+    const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+    const byNotifee = !declaredPermission && Boolean(deps['@notifee/react-native']);
+    add('android-permission', declaredPermission || byNotifee ? 'pass' : 'warn', 'POST_NOTIFICATIONS permission is declared',
+      declaredPermission ? null : (byNotifee
+        ? 'Declared by @notifee/react-native; Gradle merges it into your app manifest at build time.'
+        : 'Not declared in your AndroidManifest.xml. A library may add it at build time; if the permission prompt never appears on Android 13+, this is why.'),
+      declaredPermission || byNotifee ? null : '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />');
   }
 }
 
@@ -193,7 +198,7 @@ function checkIos(root, add) {
     configured ? null : 'Add FirebaseApp.configure() (Swift) or [FIRApp configure]; (Objective-C) at the start of didFinishLaunchingWithOptions.');
 }
 
-function checkExpoManaged(root, add) {
+function checkExpoManaged(root, add, platforms) {
   const raw = read(path.join(root, 'app.json'));
   if (!raw) {
     add('expo', 'warn', 'Expo config is set up for Firebase', 'No android/ or ios/ folder and no static app.json, so native setup could not be checked (dynamic app.config.js is not evaluated).', null);
@@ -207,15 +212,15 @@ function checkExpoManaged(root, add) {
   add('expo-plugin', hasPlugin ? 'pass' : 'fail', '@react-native-firebase/app config plugin is listed',
     hasPlugin ? null : 'Without the plugin, prebuild does not wire Firebase into the native projects.',
     hasPlugin ? null : 'app.json → expo.plugins → add "@react-native-firebase/app"');
-  const android = Boolean(expo.android?.googleServicesFile);
-  const ios = Boolean(expo.ios?.googleServicesFile);
-  add('expo-services', android && ios ? 'pass' : 'fail', 'googleServicesFile is set for Android and iOS',
-    android && ios ? null : `Missing for: ${[!android && 'android', !ios && 'ios'].filter(Boolean).join(', ')}`,
-    android && ios ? null : 'app.json → expo.android.googleServicesFile: "./google-services.json", expo.ios.googleServicesFile: "./GoogleService-Info.plist"');
+  const files = { android: 'google-services.json', ios: 'GoogleService-Info.plist' };
+  const missing = platforms.filter((p) => !expo[p]?.googleServicesFile);
+  const names = platforms.map((p) => (p === 'ios' ? 'iOS' : 'Android')).join(' and ');
+  add('expo-services', missing.length ? 'fail' : 'pass', `googleServicesFile is set for ${names}`,
+    missing.length ? `Missing for: ${missing.join(', ')}` : null,
+    missing.length ? `app.json → ${platforms.map((p) => `expo.${p}.googleServicesFile: "./${files[p]}"`).join(', ')}` : null);
   add('expo-go', 'warn', 'Runs in a development build, not Expo Go', 'Firebase Messaging and Notifee contain native code, which Expo Go does not include.', 'npx expo prebuild, or build a development client with EAS.');
 }
 
-/** Inspect a React Native project folder. Returns { checks, summary } and never throws for a missing file. */
 /** React Native Firebase settings in firebase.json (under the "react-native" key) that affect push. */
 function checkFirebaseJson(root, add) {
   const raw = read(path.join(root, 'firebase.json'));
@@ -237,7 +242,16 @@ function checkFirebaseJson(root, add) {
     osShows ? 'Remove "alert", "banner" and "list" from messaging_ios_foreground_presentation_options in firebase.json, or pass showInForeground: false to setupPush().' : null);
 }
 
-export function runDoctor(projectDir) {
+export const PLATFORMS = ['android', 'ios'];
+
+/**
+ * Inspect a React Native project folder. Returns { checks, summary } and never throws for a missing file.
+ * `options.platform` ('android' or 'ios') limits the native checks to that platform.
+ */
+export function runDoctor(projectDir, options = {}) {
+  const { platform } = options;
+  if (platform != null && !PLATFORMS.includes(platform)) throw new Error(`Unknown platform "${platform}". Use android or ios.`);
+  const platforms = platform ? [platform] : PLATFORMS;
   const root = path.resolve(projectDir);
   const pkgRaw = read(path.join(root, 'package.json'));
   if (!pkgRaw) throw new Error(`No package.json in ${root}. Run this from your React Native project root, or pass the path.`);
@@ -250,9 +264,15 @@ export function runDoctor(projectDir) {
   checkJs(root, pkg, add);
   const hasAndroid = exists(path.join(root, 'android'));
   const hasIos = exists(path.join(root, 'ios'));
-  if (hasAndroid) checkAndroid(root, add);
-  if (hasIos) { checkIos(root, add); checkFirebaseJson(root, add); }
-  if (!hasAndroid && !hasIos) checkExpoManaged(root, add);
+  if (!hasAndroid && !hasIos) checkExpoManaged(root, add, platforms);
+  else {
+    if (hasAndroid && platforms.includes('android')) checkAndroid(root, pkg, add);
+    if (hasIos && platforms.includes('ios')) { checkIos(root, add); checkFirebaseJson(root, add); }
+    if (platform && !(platform === 'android' ? hasAndroid : hasIos)) {
+      add('platform', 'warn', `${platform === 'ios' ? 'iOS' : 'Android'} native project was checked`,
+        `There is no ${platform}/ folder in this project, so no ${platform === 'ios' ? 'iOS' : 'Android'} checks ran.`, null);
+    }
+  }
 
   const count = (status) => checks.filter((c) => c.status === status).length;
   return { root, checks, summary: { passed: count('pass'), failed: count('fail'), warnings: count('warn') } };

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.3
+
+### Fixed
+
+- **doctor: false POST_NOTIFICATIONS warning.** A project without the permission in its own `AndroidManifest.xml` got a warning even with `@notifee/react-native` installed, whose Android library declares the permission (Gradle merges it into the app manifest). With Notifee in `dependencies` or `devDependencies` the check now passes and says where the permission comes from.
+
+### Added
+
+- **doctor `--platform android|ios`** (and `runDoctor(dir, { platform })`): runs only that platform's native checks; the JS checks always run. Useful in a CI job that builds one platform, or before the other platform is set up. A requested platform without its `android/` or `ios/` folder is a warning; an unknown platform is a usage error (exit code 2).
+- doctor now rejects an unexpected extra argument instead of ignoring it.
+
+### Docs
+
+- README "Limits": 0.4.2 tested end to end on an Android 16 emulator (React Native 0.88, React Native Firebase 27.2, Notifee 9.1). iOS is not yet device-tested.
+
 ## 0.4.2
 
 Not yet tested on a real device. The fixes below come from an audit of this release against the React Native Firebase 23.7 and Notifee 9.1 sources; each has a regression test in `test/audit.test.js`.
