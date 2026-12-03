@@ -301,11 +301,14 @@ rn-firebase-notifications-kit doctor · /work/my-app
 | Option | Description |
 |---|---|
 | `doctor [dir]` | Project root to check (default: current directory) |
+| `--platform android\|ios` | Run only that platform's checks (default: both), e.g. in a CI job that builds one platform |
 | `--json` | Machine-readable output |
 | `-v`, `--version` | Print the version |
 | `-h`, `--help` | Show help |
 
 With a `firebase.json` in the project root, `doctor` also reads its React Native Firebase settings: it warns when `messaging_ios_foreground_presentation_options` includes `alert`, `banner` or `list`, because iOS then shows its own banner for foreground messages and `setupPush` (with `showInForeground`) shows a second one.
+
+The permission check passes when `POST_NOTIFICATIONS` is missing from your `AndroidManifest.xml` but `@notifee/react-native` is installed: Notifee's Android library declares it, and Gradle merges it into the app manifest at build time.
 
 The background-handler check reads the entry file and the project files it imports (three levels deep), ignoring comments, so a handler registered in an imported module such as `./src/push` counts. When the import graph is larger than what was read and no handler was found, the check is a warning instead of a failure. The Gradle check also recognises the plugin when it is declared in `android/settings.gradle` or applied through a version-catalog alias (`alias(libs.plugins.google.services)` with a matching entry in `android/gradle/libs.versions.toml`); an alias it cannot match is a warning.
 
@@ -418,7 +421,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 
 ## Limits
 
-- **Verified with unit tests, not yet on devices.** The tests drive the kit with mocks of React Native Firebase and Notifee, and the native calls were checked against those libraries' sources. Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
+- **Tested on Android, not yet on iOS.** 0.4.2 was run end to end on an Android 16 emulator (Google APIs image) with React Native 0.88, React Native Firebase 27.2 and Notifee 9.1: a foreground message shown and tapped, a background tap and a killed-state (cold start) tap each opening the right screen, topic sync, `logout()` and `refreshToken()`, no repeat prompt after "Don't allow", and one listener under `StrictMode`. iOS is covered by unit tests with mocks of React Native Firebase and Notifee, and the native calls were checked against those libraries' sources. Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

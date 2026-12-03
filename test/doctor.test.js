@@ -76,11 +76,61 @@ test('android: missing google-services.json, plugin and permission are each repo
   delete files['android/app/google-services.json'];
   files['android/app/build.gradle'] = 'android { defaultConfig { applicationId "com.demo.app" } }';
   files['android/app/src/main/AndroidManifest.xml'] = '<manifest/>';
+  const { '@notifee/react-native': _notifee, ...withoutNotifee } = DEPS;
+  files['package.json'] = JSON.stringify({ name: 'app', dependencies: withoutNotifee });
   const report = runDoctor(project(files));
   assert.equal(status(report, 'android-services'), 'fail');
   assert.equal(status(report, 'android-package'), undefined, 'no package comparison without the file');
   assert.equal(status(report, 'android-plugin'), 'fail');
   assert.equal(status(report, 'android-permission'), 'warn');
+});
+
+test('android: POST_NOTIFICATIONS missing from the app manifest passes when Notifee (which declares it) is installed', () => {
+  const files = healthy();
+  files['android/app/src/main/AndroidManifest.xml'] = '<manifest/>';
+  const check = runDoctor(project(files)).checks.find((c) => c.id === 'android-permission');
+  assert.equal(check.status, 'pass');
+  assert.match(check.detail, /Declared by @notifee\/react-native/);
+  assert.equal(check.fix, null);
+
+  files['package.json'] = JSON.stringify({ name: 'app', devDependencies: DEPS });
+  assert.equal(status(runDoctor(project(files)), 'android-permission'), 'pass', 'devDependencies count too');
+});
+
+test('platform option: runs only that platform; a missing folder for it warns; unknown platform throws', () => {
+  const dir = project(healthy());
+  const android = runDoctor(dir, { platform: 'android' });
+  assert.ok(android.checks.some((c) => c.id.startsWith('android-')));
+  assert.ok(!android.checks.some((c) => c.id.startsWith('ios-')));
+  assert.equal(status(android, 'deps'), 'pass', 'JS checks always run');
+  assert.deepEqual(android.summary, { passed: 6, failed: 0, warnings: 0 });
+
+  const ios = runDoctor(dir, { platform: 'ios' });
+  assert.ok(ios.checks.some((c) => c.id.startsWith('ios-')));
+  assert.ok(!ios.checks.some((c) => c.id.startsWith('android-')));
+
+  // ios/ broken but only android requested: no failure from iOS.
+  const files = healthy();
+  delete files['ios/Demo/GoogleService-Info.plist'];
+  assert.equal(runDoctor(project(files), { platform: 'android' }).summary.failed, 0);
+  assert.equal(runDoctor(project(files), { platform: 'ios' }).summary.failed, 1);
+
+  const androidOnly = healthy();
+  for (const name of Object.keys(androidOnly)) if (name.startsWith('ios/')) delete androidOnly[name];
+  const noIos = runDoctor(project(androidOnly), { platform: 'ios' });
+  assert.equal(status(noIos, 'platform'), 'warn');
+  assert.equal(status(runDoctor(project(androidOnly), { platform: 'android' }), 'platform'), undefined);
+
+  assert.throws(() => runDoctor(dir, { platform: 'web' }), /Unknown platform "web"/);
+});
+
+test('platform option on a managed Expo project checks googleServicesFile for that platform only', () => {
+  const base = { 'package.json': JSON.stringify({ name: 'app', dependencies: DEPS }), 'index.js': ENTRY_OK };
+  const app = { 'app.json': JSON.stringify({ expo: { plugins: ['@react-native-firebase/app'], android: { googleServicesFile: './g.json' } } }) };
+  const dir = project({ ...base, ...app });
+  assert.equal(status(runDoctor(dir, { platform: 'android' }), 'expo-services'), 'pass');
+  assert.equal(status(runDoctor(dir, { platform: 'ios' }), 'expo-services'), 'fail');
+  assert.equal(status(runDoctor(dir), 'expo-services'), 'fail');
 });
 
 test('android: Kotlin DSL build files are read', () => {
@@ -147,6 +197,18 @@ test('CLI exit codes: 0 healthy, 1 failures, 2 usage; --json is valid JSON', () 
   assert.equal(run('nonsense').status, 2);
   assert.equal(run('doctor', good, '--wat').status, 2);
   assert.equal(run('--help').status, 0);
+  assert.equal(run('doctor', good, 'extra').status, 2);
+
+  const iosBroken = healthy();
+  delete iosBroken['ios/Demo/GoogleService-Info.plist'];
+  const iosBrokenDir = project(iosBroken);
+  assert.equal(run('doctor', iosBrokenDir).status, 1);
+  assert.equal(run('doctor', iosBrokenDir, '--platform', 'android').status, 0);
+  assert.equal(run('doctor', '--platform=android', iosBrokenDir).status, 0, 'flag before the path, = form');
+  assert.equal(run('doctor', iosBrokenDir, '--platform', 'ios').status, 1);
+  assert.equal(run('doctor', good, '--platform', 'web').status, 2);
+  assert.equal(run('doctor', good, '--platform').status, 2);
+  assert.equal(run('doctor', good, '--platform', '--json').status, 2);
   assert.equal(run('--version').stdout.trim(), JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
 });
 
