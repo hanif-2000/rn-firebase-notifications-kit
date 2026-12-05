@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rn-firebase-notifications-kit demo</title>
+<!-- Source for docs/demo.png. The terminal text is real output of `doctor` on a sample project
+     (google-services.json made for another app id, iOS background mode off); only the path was
+     shortened to /Users/you/my-app. The phone on the right is a mockup. See docs/README.md. -->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 1600px; background: #EEF1F5; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; color: #12161C; }
+  .wrap { padding: 44px 48px 48px; }
+  h1 { margin: 0; font-size: 38px; letter-spacing: -0.5px; }
+  .lead { margin: 8px 0 0; font-size: 18px; color: #4A5462; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 40px; margin-top: 30px; align-items: start; }
+  .label { font-size: 15px; font-weight: 600; color: #4A5462; margin: 0 0 10px 4px; }
+  .term { border-radius: 14px; background: #0F1318; box-shadow: 0 16px 36px rgba(18,22,28,0.18); overflow: hidden; }
+  .bar { height: 38px; background: #1B2028; display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+  .bar i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .bar span { margin-left: 10px; color: #8A94A3; font-size: 13px; }
+  pre { margin: 0; padding: 22px 24px 26px; color: #D5DBE3; font: 15px/1.6 "SF Mono", Menlo, Consolas, monospace; white-space: pre-wrap; }
+  .cmd { color: #8A94A3; } .cmd b { color: #F2F4F7; font-weight: 500; }
+  .head { color: #F2F4F7; font-weight: 600; }
+  .ok { color: #4ADE80; } .bad { color: #FF6B6B; } .badt { color: #FFB4B4; }
+  .warn { color: #FBBF24; } .warnt { color: #FDE68A; }
+  .fix { color: #7DD3FC; } .dim { color: #AEB7C4; } .sum { color: #F2F4F7; font-weight: 600; }
+  .phone { height: 720px; border-radius: 48px; background: linear-gradient(#1D3550, #0E1B2C); border: 8px solid #1B1F27; position: relative; overflow: hidden; color: #fff; box-shadow: 0 16px 36px rgba(18,22,28,0.18); }
+  .time { text-align: center; margin-top: 70px; font-size: 78px; font-weight: 300; letter-spacing: -2px; }
+  .date { text-align: center; font-size: 18px; opacity: 0.85; }
+  .note { position: absolute; left: 14px; right: 14px; top: 270px; border-radius: 22px; background: rgba(245,247,250,0.88); color: #12161C; padding: 14px 16px; display: grid; grid-template-columns: 38px minmax(0,1fr); gap: 12px; }
+  .note.two { top: 372px; background: rgba(245,247,250,0.7); }
+  .icon { width: 38px; height: 38px; border-radius: 9px; background: #2563EB; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 18px; }
+  .nt { display: flex; justify-content: space-between; font-size: 13px; color: #4A5462; }
+  .nh { font-size: 15px; font-weight: 600; margin-top: 2px; }
+  .nb { font-size: 14px; margin-top: 2px; }
+  .tap { position: absolute; left: 50%; top: 318px; width: 46px; height: 46px; margin-left: -23px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.9); background: rgba(255,255,255,0.3); }
+  .arrow { position: absolute; left: 14px; right: 14px; bottom: 26px; border-radius: 16px; background: rgba(15,19,24,0.75); padding: 12px 14px; font-size: 14px; line-height: 1.45; }
+  .arrow code { font: 13px "SF Mono", Menlo, monospace; color: #7DD3FC; }
+  .cap { font-size: 14px; color: #4A5462; margin: 12px 4px 0; line-height: 1.45; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>rn-firebase-notifications-kit</h1>
+  <p class="lead">Push notifications in two calls, one tap handler for foreground, background and killed state, and a doctor that checks your native setup.</p>
+  <div class="row">
+    <div>
+      <p class="label">npx rn-firebase-notifications-kit doctor</p>
+      <div class="term">
+        <div class="bar"><i style="background:#FF5F57"></i><i style="background:#FEBC2E"></i><i style="background:#28C840"></i><span>Terminal — my-app</span></div>
+<pre><span class="cmd">$ <b>npx rn-firebase-notifications-kit doctor</b></span>
+<span class="head">rn-firebase-notifications-kit doctor · /Users/you/my-app</span>
+
+<span class="ok">✔</span> Firebase Messaging and Notifee are installed
+<span class="ok">✔</span> Background handler is registered in the entry file
+<span class="ok">✔</span> android/app/google-services.json exists
+<span class="bad">✖</span><span class="badt"> google-services.json matches the app id</span>
+<span class="dim">    applicationId is &quot;com.acme.shop&quot; but google-services.json is for: com.acme.shop.staging.</span>
+    <span class="fix">fix:</span> Add this app id to the Firebase project and download google-services.json again.
+<span class="ok">✔</span> Google services Gradle plugin is applied
+<span class="ok">✔</span> POST_NOTIFICATIONS permission is declared
+<span class="ok">✔</span> GoogleService-Info.plist exists
+<span class="ok">✔</span> Push Notifications capability is enabled
+<span class="warn">!</span><span class="warnt"> Remote notifications background mode is on</span>
+<span class="dim">    Without it iOS does not wake the app for data-only (silent) messages.</span>
+    <span class="fix">fix:</span> Xcode → Signing &amp; Capabilities → Background Modes → Remote notifications
+<span class="ok">✔</span> Firebase is configured in AppDelegate
+
+<span class="sum">8 passed · 1 failed · 1 warning</span></pre>
+      </div>
+      <p class="cap">Real output on a sample project: google-services.json was downloaded for another app id, and iOS background mode is off.</p>
+    </div>
+    <div>
+      <p class="label">Tap opens the right screen</p>
+      <div class="phone">
+        <div class="time">9:41</div>
+        <div class="date">Saturday, 5 December</div>
+        <div class="note"><div class="icon">A</div><div><div class="nt"><span>ACME SHOP</span><span>now</span></div><div class="nh">Order #1042 is on its way</div><div class="nb">Arriving today between 2 and 4 pm.</div></div></div>
+        <div class="tap"></div>
+        <div class="note two"><div class="icon">A</div><div><div class="nt"><span>ACME SHOP</span><span>12m ago</span></div><div class="nh">New message from Priya</div><div class="nb">Is the blue one still in stock?</div></div></div>
+        <div class="arrow">data: <code>{ screen: 'Order', params: { id: '1042' } }</code><br>Tap → <code>navigate('Order', { id: '1042' })</code>, even when the app was closed.</div>
+      </div>
+      <p class="cap">Mockup of the lock screen.</p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

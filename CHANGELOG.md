@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.4
+
+### Docs
+
+- README image at the top: real `doctor` output on a sample project next to a lock-screen mockup of tap-to-navigate. Source in `docs/` (not part of the npm package). No code changes.
+
 ## 0.4.3
 
 ### Fixed
