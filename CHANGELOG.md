@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.5
+
+### Docs
+
+- README: a real iOS Simulator recording of a cold-start tap (app killed, push sent with `xcrun simctl push`, tap opens the screen named in the payload with its params).
+- README "Limits": 0.4.2 also tested on the iOS 18.3 Simulator: foreground message, background tap and cold-start tap, with the right `onOpen` state and screen each time. Still not tested on iOS: a real APNs token, topics and token delete on `logout()`. No code changes.
+
 ## 0.4.4
 
 ### Docs
