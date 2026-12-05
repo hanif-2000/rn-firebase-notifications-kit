@@ -19,6 +19,10 @@ Firebase push notifications for React Native in **two calls**: foreground, backg
 
 <sub>Left: real `doctor` output on a sample project. Right: a mockup of the lock screen, not a device screenshot.</sub>
 
+<p align="center"><img src="https://raw.githubusercontent.com/hanif-2000/rn-firebase-notifications-kit/main/docs/cold-start-ios.gif" width="300" alt="iOS Simulator: the app is closed, a push arrives, a tap opens the Order #42 screen"></p>
+
+<p align="center"><sub>A real recording on the iOS Simulator (iPhone 16 Pro, iOS 18.3, release build). The app is killed, the push is sent with <code>xcrun simctl push</code>, and the tap cold-starts the app straight to the screen named in the payload with its params (<code>{"orderId":42}</code>). Trimmed: the pause before the tap is cut out.</sub></p>
+
 ```js
 // index.js — above AppRegistry.registerComponent
 import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';
@@ -425,7 +429,12 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 
 ## Limits
 
-- **Tested on Android, not yet on iOS.** 0.4.2 was run end to end on an Android 16 emulator (Google APIs image) with React Native 0.88, React Native Firebase 27.2 and Notifee 9.1: a foreground message shown and tapped, a background tap and a killed-state (cold start) tap each opening the right screen, topic sync, `logout()` and `refreshToken()`, no repeat prompt after "Don't allow", and one listener under `StrictMode`. iOS is covered by unit tests with mocks of React Native Firebase and Notifee, and the native calls were checked against those libraries' sources. Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
+- **Tested on an Android emulator and the iOS Simulator, not yet on physical devices.** 0.4.2 was run end to end with React Native 0.88, React Native Firebase 27.2 and Notifee 9.1 (the runtime code is unchanged through 0.4.4).
+  - **Android 16 emulator (Google APIs image):** a foreground message shown and tapped, a background tap and a killed-state (cold start) tap each opening the right screen, topic sync, `logout()` and `refreshToken()`, no repeat prompt after "Don't allow", and one listener under `StrictMode`.
+  - **iOS 18.3 Simulator (iPhone 16 Pro, Xcode 27):** pushes sent with `xcrun simctl push`. A foreground message reached `onNotification` and showed one banner. A background tap and a cold-start tap each reported the right `onOpen` state (`background`, `quit`) and opened the right screen with its params.
+  - **Not yet tested on iOS:** a real APNs token, topics and token delete on `logout()`. A real token needs push-enabled signing (a paid Apple developer account), which this test setup did not have, so these are covered only by unit tests with mocks.
+
+  Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

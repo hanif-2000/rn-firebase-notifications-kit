@@ -12,3 +12,13 @@ Regenerate from this folder:
   --force-device-scale-factor=2 --window-size=1600,960 \
   --screenshot="$PWD/demo.png" "file://$PWD/demo.html"
 ```
+
+## cold-start-ios.gif
+
+A real screen recording, not a mockup. iOS 18.3 Simulator (iPhone 16 Pro, Xcode 27), a release build of a React Native 0.88 test app using this kit 0.4.2, React Native Firebase 27.2 and Notifee 9.1. The app was killed first, then a push was sent with:
+
+```sh
+xcrun simctl push booted com.example.app payload.apns
+```
+
+with a `gcm.message_id` key (so React Native Firebase treats it as an FCM message) and `screen` / `params` keys for tap-to-navigate. Recorded with `xcrun simctl io booted recordVideo`, the wait before the tap cut out, and converted with ffmpeg (300 px wide, 12 fps, 128-colour palette).
