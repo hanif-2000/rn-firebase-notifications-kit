@@ -15,6 +15,10 @@
 
 Firebase push notifications for React Native in **two calls**: foreground, background and killed state, Android channels, permissions on both platforms, and **tap-to-navigate** — plus a `doctor` command that checks your native setup.
 
+![doctor output on a sample project, and a lock-screen mockup of tap-to-navigate](https://raw.githubusercontent.com/hanif-2000/rn-firebase-notifications-kit/main/docs/demo.png)
+
+<sub>Left: real `doctor` output on a sample project. Right: a mockup of the lock screen, not a device screenshot.</sub>
+
 ```js
 // index.js — above AppRegistry.registerComponent
 import { registerBackgroundHandler } from 'rn-firebase-notifications-kit';

@@ -1,6 +1,6 @@
 {
   "name": "rn-firebase-notifications-kit",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Firebase push notifications for React Native in two calls: foreground, background and killed state, one tap handler for all three, plus a doctor command that checks your native setup. Built on React Native Firebase Messaging and Notifee.",
   "type": "module",
   "main": "./src/index.js",
