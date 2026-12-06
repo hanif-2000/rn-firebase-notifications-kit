@@ -1,21 +1,51 @@
 {
   "name": "rn-firebase-notifications-kit",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "Firebase push notifications for React Native in two calls: foreground, background and killed state, one tap handler for all three, plus a doctor command that checks your native setup. Built on React Native Firebase Messaging and Notifee.",
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",
-  "typesVersions": { "*": { "core": ["src/core.d.ts"], "doctor": ["src/doctor.d.ts"] } },
+  "typesVersions": {
+    "*": {
+      "core": [
+        "src/core.d.ts"
+      ],
+      "doctor": [
+        "src/doctor.d.ts"
+      ]
+    }
+  },
   "exports": {
-    ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },
-    "./core": { "types": "./src/core.d.ts", "default": "./src/core.js" },
-    "./doctor": { "types": "./src/doctor.d.ts", "default": "./src/doctor.js" },
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./core": {
+      "types": "./src/core.d.ts",
+      "default": "./src/core.js"
+    },
+    "./doctor": {
+      "types": "./src/doctor.d.ts",
+      "default": "./src/doctor.js"
+    },
     "./package.json": "./package.json"
   },
-  "bin": { "rn-firebase-notifications-kit": "bin/rn-firebase-notifications-kit.js" },
-  "files": ["bin", "src", "README.md", "CHANGELOG.md", "LICENSE"],
-  "scripts": { "test": "node --test" },
-  "engines": { "node": ">=18" },
+  "bin": {
+    "rn-firebase-notifications-kit": "bin/rn-firebase-notifications-kit.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
   "peerDependencies": {
     "@notifee/react-native": ">=7",
     "@react-native-firebase/app": ">=18",
@@ -23,10 +53,36 @@
     "react": ">=16.8",
     "react-native": ">=0.71"
   },
-  "keywords": ["react-native", "firebase", "fcm", "push-notifications", "notifications", "notifee", "firebase-messaging", "background", "killed-state", "expo", "android", "ios", "cli"],
+  "keywords": [
+    "react-native",
+    "firebase",
+    "fcm",
+    "push-notifications",
+    "notifications",
+    "notifee",
+    "firebase-messaging",
+    "background",
+    "killed-state",
+    "expo",
+    "android",
+    "ios",
+    "cli",
+    "react-native-firebase",
+    "push",
+    "firebase-cloud-messaging",
+    "notification-handler",
+    "deep-linking",
+    "typescript",
+    "doctor"
+  ],
   "author": "Hanif Mohammad (https://hanif-2000.github.io)",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/hanif-2000/rn-firebase-notifications-kit.git" },
-  "bugs": { "url": "https://github.com/hanif-2000/rn-firebase-notifications-kit/issues" },
-  "homepage": "https://lightcode.in"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hanif-2000/rn-firebase-notifications-kit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hanif-2000/rn-firebase-notifications-kit/issues"
+  },
+  "homepage": "https://hanif-2000.github.io/open-source/#rn-firebase-notifications-kit"
 }

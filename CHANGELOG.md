@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.6
+
+### Docs
+
+- npm homepage now points to the package's card on [hanif-2000.github.io/open-source](https://hanif-2000.github.io/open-source/).
+- More search keywords.
+- README links to the other packages by the same author. No code changes.
+
 ## 0.4.5
 
 ### Docs
