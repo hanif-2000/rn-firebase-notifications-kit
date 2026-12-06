@@ -442,6 +442,16 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
 
 This is an independent open-source project. It is not affiliated with or endorsed by Google, Firebase or Notifee.
 
+## More packages by Hanif Mohammad
+
+- [rn-16kb-check](https://www.npmjs.com/package/rn-16kb-check) — Check APK/AAB builds for Google Play's 16 KB page size requirement and name the package behind each failing library. Also [runs in the browser](https://lightcode.in/tools/16kb-check).
+- [rn-privacy-manifest-check](https://www.npmjs.com/package/rn-privacy-manifest-check) — Find which packages use Apple's required-reason APIs and check your PrivacyInfo.xcprivacy declares them.
+- [eas-config-check](https://www.npmjs.com/package/eas-config-check) — Catch Expo / EAS config mismatches (projectId, bundle IDs, updates URL) before they break a build. Also [runs in the browser](https://lightcode.in/tools/eas-config-check).
+- [use-timezone-overlap](https://www.npmjs.com/package/use-timezone-overlap) — A React / React Native hook that shows your working hours in the visitor's time zone.
+- [react-native-step-loader](https://www.npmjs.com/package/react-native-step-loader) — A blocking modal for multi-step async work, with progress, slow-step warnings and retry from the failed step.
+
+All packages, with download counts: [hanif-2000.github.io/open-source](https://hanif-2000.github.io/open-source/). Built by [LightCode](https://lightcode.in).
+
 ## Sponsors
 
 This tool is free and MIT-licensed. Sponsorship pays for keeping it up to date with new store rules and new React Native / Expo versions.
