@@ -70,6 +70,8 @@ Do **not** store `unsubscribe` from inside `.then(...)` and call it in the clean
 
 It is a thin layer over [React Native Firebase Messaging](https://rnfirebase.io/messaging/usage) and [Notifee](https://notifee.app). You still install and configure those; this package wires them together correctly.
 
+**Want the full walkthrough?** Read the guide: [React Native Firebase push notifications: foreground, background and killed state, and opening the right screen on tap](https://lightcode.in/blog/react-native-firebase-push-notifications-foreground-background-killed?utm_source=npm&utm_medium=readme&utm_campaign=rn-firebase-notifications-kit).
+
 ## Why
 
 Getting a push notification to work in every app state usually means learning these one bug at a time:
