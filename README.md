@@ -261,6 +261,33 @@ registerBackgroundHandler({ channels: [/* ... */], storage: AsyncStorage });
 
 The kit stores two small keys: the topics `syncTopics` subscribed and unsubscribed (`rn-firebase-notifications-kit:topics`) and what the Android 13+ prompt last answered (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
 
+## Installation ID messaging
+
+React Native Firebase 27 added a second way to register a device with FCM: the Firebase Installation ID (`register` / `onRegistered` / `unregister`). Its docs now mark the FCM token functions (`getToken`, `onTokenRefresh`, `deleteToken`) as deprecated. An app uses one or the other: the new way is **off by default**, and once you [opt in](https://rnfirebase.io/messaging/migrating-to-installation-id) the token functions reject.
+
+The kit works in both modes and finds out by itself which one your app uses. Your code stays the same:
+
+```js
+usePushNotifications({
+  onToken: (value, { type }) => api.saveDevice(value, type), // type: 'token' or 'installation-id'
+});
+```
+
+| | FCM tokens (default) | Installation ID (opted in) |
+|---|---|---|
+| `onToken(value, { type })` | the FCM token, `type: 'token'` | the Installation ID, `type: 'installation-id'` |
+| `setupPush` | `getToken` + `onTokenRefresh` | `onRegistered` + `register` |
+| `logout()` | `deleteToken` | `unregister` |
+| `refreshToken()` | `getToken` | `register`, then reads the ID |
+
+What to know before you opt in:
+
+- Your server has to send to Installation IDs. Store the ID where you stored the token; `type` tells the two apart while old app versions are still in use.
+- `register()` returns nothing: the ID arrives through a listener. `setupPush` and `refreshToken()` resolve with `token: null` when it had not arrived yet (`refreshToken()` waits up to 3 seconds), and it goes to `onToken` when it does.
+- On iOS the device still has to be registered with APNs. That part is unchanged, including the `messaging_ios_auto_register_for_remote_messages: false` case.
+- Retries, de-duplication and ordering of `onToken` calls work the same for IDs as for tokens.
+- **This mode is covered by unit tests with a fake of React Native Firebase only. It has not been run on a device or emulator yet.** See [Limits](#limits).
+
 ## Errors
 
 Every runtime error — Firebase not configured, a token that could not be fetched, a failing `onToken` / `onOpen` / `onNotification` (sync or async), a display that failed, a `navigate()` that threw — goes to `onError`. Without `onError` it is logged with `console.error`, with `setupPush` and with the hook; nothing is swallowed silently.
@@ -390,8 +417,8 @@ Call after the app mounts, or use the hook. The returned promise has its own `un
 | `onOpen(n, { state })` | — | The user tapped a notification. `state` is `'foreground'`, `'background'` or `'quit'`. Return `false` (or a promise of `false`) to skip automatic navigation. |
 | `navigationRef` | — | React Navigation container ref. A tap opens `data.screen` with `data.params`. |
 | `resolveRoute(n, { state })` | reads `data.screen` / `data.params` | Return `{ name, params }`, or `null` to stay put. |
-| `onToken(token)` | — | The FCM token, now and whenever it changes. Calls are serialized, de-duplicated and retried when they fail; see [Errors](#errors). |
-| `onTokenRemoved()` | — | `logout()` deleted the token. See [Topics](#topics). |
+| `onToken(token, { type })` | — | The FCM token, now and whenever it changes. Calls are serialized, de-duplicated and retried when they fail; see [Errors](#errors). With [Installation ID messaging](#installation-id-messaging) the value is the Installation ID and `type` is `'installation-id'`. |
+| `onTokenRemoved()` | — | `logout()` deleted the token (or unregistered the Installation ID). See [Topics](#topics). |
 | `onError(error)` | logs | Every runtime error, including Firebase not being configured and your own callbacks failing. |
 | `requestPermission` | `true` | `true` asks during setup (as its last step), `false` only reads the current state, an object passes iOS options such as `{ provisional: true }`. On Android 13+ setup asks only while no answer is known; see [Permissions](#permissions). |
 | `repromptWhenDenied` | `false` | Android 13+: `true` shows the prompt at every `setupPush` until the permission is granted or blocked. |
@@ -413,8 +440,8 @@ On iOS, if `firebase.json` sets `messaging_ios_auto_register_for_remote_messages
 | `openBatterySettings()`, `openPowerManagerSettings()` | Open the matching Android settings screen |
 | `subscribeToTopic(topic)`, `unsubscribeFromTopic(topic)` | Manage this device's FCM topic subscriptions |
 | `syncTopics({ topic: boolean }, { force? })` | Match subscriptions to the object; returns `{ failed, skipped }`. See [Topics](#topics). |
-| `logout({ deleteToken? })` | Unsubscribes synced topics and deletes the FCM token; returns `{ failed, tokenDeleted, tokenError }` |
-| `refreshToken()` | Fetches the FCM token again and passes it to `onToken` (unless `onToken` already has that token); resolves with the token |
+| `logout({ deleteToken? })` | Unsubscribes synced topics and deletes the FCM token (or unregisters, with Installation ID messaging); returns `{ failed, tokenDeleted, tokenError }` |
+| `refreshToken()` | Fetches the FCM token again (or registers again and reads the Installation ID) and passes it to `onToken` (unless `onToken` already has that value); resolves with it |
 
 TypeScript types are included, also for `rn-firebase-notifications-kit/core` (the platform-free core, e.g. for tests) and `rn-firebase-notifications-kit/doctor`; the sub-paths resolve with `moduleResolution` `bundler`, `node16` and the older `node`. `remoteMessage` is typed as React Native Firebase's `RemoteMessage`.
 
@@ -437,6 +464,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
   - **Not yet tested on iOS:** a real APNs token, topics and token delete on `logout()`. A real token needs push-enabled signing (a paid Apple developer account), which this test setup did not have, so these are covered only by unit tests with mocks.
 
   Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
+- **Installation ID messaging is untested on devices.** Support was added in 0.5.0 and is covered by unit tests against a fake of React Native Firebase 27. Two things are not confirmed on a real build: that the ID is announced again on a later app launch when the app is already registered, and that topics behave the same in this mode. If you opt in, check that `onToken` fires on a second launch, and please [report](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues) what you see.
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

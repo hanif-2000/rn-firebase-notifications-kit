@@ -245,6 +245,60 @@ export function createPushKit(deps) {
     else pendingOpens.push({ notification, state, at: now() });
   }
 
+  // ---- registration mode -----------------------------------------------------------------
+  // React Native Firebase 27+ has two ways to register a device with FCM, and an app uses exactly one:
+  // FCM tokens (getToken / onTokenRefresh / deleteToken, the default) or Firebase Installation IDs
+  // (register / onRegistered / unregister, after the app opts in). With the flag on the token functions
+  // fail with messaging/token-api-disabled; with it off the others fail with messaging/installation-id-not-enabled.
+  // The flag is a native build setting, so it is detected once and remembered.
+  let installationIdMode = null; // null = not known yet
+  const hasInstallationIdApi = () => typeof fm.onRegistered === 'function' && typeof fm.register === 'function';
+
+  /**
+   * Listen for this app's Installation ID. Returns the function that removes the listener, or null when
+   * the app registers with FCM tokens. onRegistered() replays the current ID to a new listener at once.
+   */
+  function subscribeRegistered(m, listener) {
+    if (installationIdMode === false || !hasInstallationIdApi()) { installationIdMode = false; return null; }
+    try {
+      const off = fm.onRegistered(m, listener);
+      installationIdMode = true;
+      return off;
+    } catch (error) {
+      if (String(error?.code ?? '').includes('installation-id-not-enabled')) { installationIdMode = false; return null; }
+      throw error;
+    }
+  }
+
+  /** True when the app opted in to Installation ID messaging. */
+  function usesInstallationId(m) {
+    if (installationIdMode === null) {
+      const off = subscribeRegistered(m, () => {});
+      if (typeof off === 'function') off();
+    }
+    return installationIdMode === true;
+  }
+
+  /** The current Installation ID: replayed at once when known, else the next one within `waitMs`; null after that. */
+  function currentInstallationId(m, waitMs) {
+    return new Promise((resolve, reject) => {
+      let off = null;
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        if (typeof off === 'function') off();
+        resolve(value);
+      };
+      try {
+        off = subscribeRegistered(m, (id) => finish(id || null));
+      } catch (error) { reject(error); return; }
+      if (done) { if (typeof off === 'function') off(); return; } // replayed before `off` was assigned
+      if (!off) { finish(null); return; }
+      schedule(() => finish(null), waitMs);
+    });
+  }
+
   // ---- permission -------------------------------------------------------------------------
   const POST_NOTIFICATIONS = 'android.permission.POST_NOTIFICATIONS';
   // Android 13 (API 33) is the first version with a runtime notification permission.
@@ -522,12 +576,13 @@ export function createPushKit(deps) {
     let latestToken = null;
     let deliveredToken = null;
     let refreshCount = 0;
+    let installationId = false; // true once this instance listens for Installation IDs in place of FCM tokens
     function deliverToken(token, attempt) {
       tokenChain = tokenChain.then(async () => {
         if (!instance.active || token !== latestToken || token === deliveredToken || !onToken) return;
         deliveredToken = token;
         try {
-          await onToken(token);
+          await onToken(token, { type: installationId ? 'installation-id' : 'token' });
         } catch (error) {
           deliveredToken = null; // let the same token be delivered again
           report(error);
@@ -547,6 +602,11 @@ export function createPushKit(deps) {
     }
 
     async function fetchToken(m) {
+      if (installationId) {
+        // register() resolves with nothing: the ID arrives through the onRegistered listener attached above.
+        try { await fm.register(m); } catch (error) { report(error); }
+        return;
+      }
       const refreshesBefore = refreshCount;
       try {
         const fetched = await fm.getToken(m);
@@ -605,8 +665,10 @@ export function createPushKit(deps) {
           track(fm.onNotificationOpenedApp(m, (remoteMessage) => {
             emitOpen(normalizeRemoteMessage(remoteMessage), 'background');
           }));
-          // Subscribed before getToken() so a refresh during it is not missed (RNFB queues it until then).
-          track(fm.onTokenRefresh(m, (next) => { refreshCount += 1; acceptToken(next); }));
+          // Subscribed before getToken() / register() so a refresh during it is not missed.
+          const offRegistered = subscribeRegistered(m, (next) => { refreshCount += 1; acceptToken(next); });
+          if (offRegistered) { installationId = true; track(offRegistered); }
+          else track(fm.onTokenRefresh(m, (next) => { refreshCount += 1; acceptToken(next); }));
         } catch (error) { report(error); }
       }
 
@@ -799,7 +861,12 @@ export function createPushKit(deps) {
       await saveTopics();
       let tokenError = null;
       if (deleteToken) {
-        try { await fm.deleteToken(messaging()); } catch (error) { tokenError = error; }
+        try {
+          const m = messaging();
+          // Installation ID messaging: unregister() is what deleteToken() was.
+          if (usesInstallationId(m)) await fm.unregister(m);
+          else await fm.deleteToken(m);
+        } catch (error) { tokenError = error; }
       }
       const tokenDeleted = deleteToken && !tokenError;
       if (tokenDeleted) for (const instance of [...instances]) instance.clearToken();
@@ -808,15 +875,23 @@ export function createPushKit(deps) {
   }
 
   /**
-   * Ask Firebase for the current FCM token and pass it to `onToken` of every attached setupPush().
+   * Ask Firebase for the current FCM token (or, with Installation ID messaging, register again and read the
+   * Installation ID) and pass it to `onToken` of every attached setupPush().
    * For the sign-in after a logout(): the deleted token is gone and nothing else asks for the new one.
-   * Resolves with the token; rejects when Firebase cannot provide one.
+   * Resolves with the token or ID; rejects when Firebase cannot provide one. With Installation ID messaging
+   * it resolves with null when no ID arrived within IOS_REGISTRATION_WAIT_MS (it still goes to `onToken` later).
    */
   async function refreshToken() {
     const m = messaging();
     const registration = registerIosIfNeeded(m, logError);
     if (registration) await registration;
-    const token = (await fm.getToken(m)) || null;
+    let token;
+    if (usesInstallationId(m)) {
+      await fm.register(m);
+      token = await currentInstallationId(m, IOS_REGISTRATION_WAIT_MS);
+    } else {
+      token = (await fm.getToken(m)) || null;
+    }
     if (token) for (const instance of [...instances]) instance.acceptToken(token);
     return token;
   }
@@ -861,9 +936,9 @@ export function createUsePushNotifications(setupPush, react, logger = console) {
           return latest.current.onTokenRemoved?.();
         },
         resolveRoute: (...args) => (latest.current.resolveRoute ?? defaultResolveRoute)(...args),
-        onToken: (token) => {
+        onToken: (token, info) => {
           if (mounted) setState((s) => ({ ...s, token }));
-          return latest.current.onToken?.(token);
+          return latest.current.onToken?.(token, info);
         },
       });
       handle.then(

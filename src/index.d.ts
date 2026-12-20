@@ -114,9 +114,12 @@ export interface SetupPushOptions extends PushConfig {
    * Called with the FCM token now and whenever it changes. Calls run one at a time (a returned promise
    * is awaited), the same token is not passed twice, and a token overtaken by a newer one is skipped.
    * When it throws or rejects, the same token is offered again after 5 s, 30 s and 2 min.
+   *
+   * In an app that opted in to Installation ID messaging (React Native Firebase 27+), the value is the
+   * Firebase Installation ID and `info.type` is `'installation-id'`. Store it where you stored the token.
    */
-  onToken?: (token: string) => void | Promise<void>;
-  /** `logout()` deleted the FCM token. The next token (after `refreshToken()`) goes to `onToken` again. */
+  onToken?: (token: string, info: TokenInfo) => void | Promise<void>;
+  /** `logout()` deleted the FCM token (or unregistered the Installation ID). The next one (after `refreshToken()`) goes to `onToken` again. */
   onTokenRemoved?: () => void;
   /** Every runtime error (Firebase, Notifee, your callbacks). Logged to the console when not set. */
   onError?: (error: unknown) => void;
@@ -142,10 +145,16 @@ export interface SetupPushOptions extends PushConfig {
   pendingOpenMaxAgeMs?: number;
 }
 
+/** What `onToken` received: an FCM registration token, or a Firebase Installation ID. */
+export interface TokenInfo {
+  type: 'token' | 'installation-id';
+}
+
 export interface SetupPushResult {
   granted: boolean;
   /** null only when reading the permission failed (the error went to onError). */
   permission: Permission | null;
+  /** The FCM token, or the Installation ID with Installation ID messaging. null when it had not arrived yet; it then goes to `onToken`. */
   token: string | null;
   unsubscribe(): void;
 }
@@ -163,7 +172,7 @@ export interface UsePushNotificationsState {
   ready: boolean;
   granted: boolean;
   permission: Permission | null;
-  /** Latest FCM token, updated on refresh. */
+  /** Latest FCM token (or Installation ID), updated on refresh. */
   token: string | null;
 }
 
@@ -215,10 +224,15 @@ export function unsubscribeFromTopic(topic: string): Promise<void>;
  * sends every topic again.
  */
 export function syncTopics(wanted: Record<string, boolean>, options?: { force?: boolean }): Promise<SyncTopicsResult>;
-/** Sign-out: unsubscribe every topic syncTopics() subscribed, forget them, and delete the FCM token. Never throws. */
+/**
+ * Sign-out: unsubscribe every topic syncTopics() subscribed, forget them, and delete the FCM token
+ * (with Installation ID messaging: unregister the app instance). Never throws.
+ */
 export function logout(options?: { deleteToken?: boolean }): Promise<LogoutResult>;
 /**
  * Ask Firebase for the current FCM token and pass it to `onToken` of every attached setupPush(). Call it when
  * a user signs in after `logout()`. Rejects when Firebase cannot provide a token.
+ * With Installation ID messaging it registers again and resolves with the Installation ID, or with null
+ * when the ID had not arrived after 3 seconds (it still goes to `onToken` when it does).
  */
 export function refreshToken(): Promise<string | null>;

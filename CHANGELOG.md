@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- **Installation ID messaging (React Native Firebase 27+).** React Native Firebase now marks `getToken`, `onTokenRefresh` and `deleteToken` as deprecated in favour of Firebase Installation ID registration, and in an app that opts in those functions reject with `messaging/token-api-disabled`. The kit now detects which mode the app uses and calls the matching functions: `onRegistered` + `register` in `setupPush`, `unregister` in `logout()`, `register` in `refreshToken()`. Apps that have not opted in (the default) behave exactly as before.
+- **`onToken(value, { type })`.** A second argument says what the value is: `'token'` or `'installation-id'`. Existing one-argument callbacks keep working.
+- TypeScript: `TokenInfo` type.
+
+### Not tested on a device
+
+- The new mode is covered by unit tests with a fake of React Native Firebase only. See "Limits" in the README for what is not confirmed yet.
+
 ## 0.4.8
 
 ### Docs
