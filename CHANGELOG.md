@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.8
+
+### Docs
+
+- README links to the step-by-step guide on lightcode.in. No code changes.
+
 ## 0.4.7
 
 ### Docs
