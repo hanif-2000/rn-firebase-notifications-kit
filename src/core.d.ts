@@ -6,7 +6,7 @@ import type {
 export type {
   RemoteMessage, PushNotification, PushChannel, PushConfig, PushStorage, AppState, BackgroundHandlerOptions, NavigationRefLike, Route,
   PermissionStatus, Permission, IosPermissionOptions, SetupPushOptions, SetupPushResult, SetupPushHandle,
-  UsePushNotificationsOptions, UsePushNotificationsState, SyncTopicsResult, LogoutResult, Restrictions,
+  UsePushNotificationsOptions, UsePushNotificationsState, SyncTopicsResult, LogoutResult, Restrictions, TokenInfo,
 } from './index.js';
 
 export const DEFAULT_CHANNEL: PushChannel;
