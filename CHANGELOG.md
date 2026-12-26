@@ -12,6 +12,43 @@
 
 - The new mode is covered by unit tests with a fake of React Native Firebase only. See "Limits" in the README for what is not confirmed yet.
 
+## 0.4.10
+
+Not tested on a device. Tests are in `test/v0410.test.js`.
+
+### Added
+
+- **`doctor --strict`**: exit code `1` when there are warnings, not only failures. Without the flag nothing changes: warnings still exit `0`. The report is the same with and without it.
+
+### Fixed
+
+- **doctor**: a long report sent to a pipe (`doctor --json | …`, or read by another program) could be cut off, because the command ended the process right after printing. On macOS a 500 KB `--json` report arrived as 64 KB. The command now sets the exit code and lets the process end by itself. Exit codes are the same as before.
+
+### Internal
+
+- CI also runs on Node 24.
+
+## 0.4.9
+
+Fixes from a code review of 0.4.8. Each has a regression test in `test/v049.test.js`. Not tested on a device.
+
+### Fixed
+
+- **`logout()` right after `setupPush` delivered the deleted token.** When `logout()` deleted the token while `setupPush` was still fetching it, `onToken` received the old token after `onTokenRemoved` had run, and `setupPush` resolved with it. A fetch that was running when the token was deleted is now ignored: `onToken` is not called and `setupPush` resolves with `token: null`. `refreshToken()` asks again in the same case.
+- **`logout()`: a topic whose unsubscribe failed was still counted as subscribed after the token was deleted.** The next `syncTopics({ topic: true })` then sent nothing, and the device stayed unsubscribed. After a successful token delete no topic counts as subscribed, so the next `syncTopics` sends everything that is wanted. When the token delete fails (or with `deleteToken: false`) nothing changes: the topic stays subscribed and its unsubscribe is retried.
+- **`syncTopics()` before `storage` was configured lost the saved topics.** They were never read, and the next save replaced them. Topics are now read the first time a `storage` is there, also after an earlier `syncTopics` call, and merged with what the session has done since.
+- **doctor**:
+  - `google-services.json` in a product flavor or build type folder (`android/app/src/<name>/`) was reported as missing. With product flavors only the first `applicationId` was compared; now every one is, the check passes when at least one matches, and it says which were compared.
+  - `FirebaseApp.configure(options: …)`, `[FIRApp configureWithOptions:…]` and `[FIRApp configureWithName:options:]` were reported as "never calls FirebaseApp.configure()". A commented-out call counted as configured; it no longer does.
+  - A background handler reached through `export … from`, through a `.js` specifier that points at a `.ts` / `.tsx` file, or through `@/…`, `~/…` or `src/…` was reported as missing. These are now followed. An import through an alias the check cannot resolve makes a miss a warning, not a failure.
+  - A `/*` inside a string in a Gradle file (for example `exclude 'META-INF/*.kotlin_module'`) was read as the start of a comment and could hide the Google services plugin line or the `applicationId`.
+  - The "Remote notifications background mode" check skipped every `Info.plist` when the project lived under a folder called `Test` or `Tests`, or when the app's own folder name ended in `Test`. Only test-target folders inside `ios/` (`AppTests`, `AppUITests`) are skipped now.
+  - `package.json`, `google-services.json`, `app.json` and `firebase.json` saved with a UTF-8 byte order mark could not be read.
+
+### Docs
+
+- README "Limits": a notification that stays in the tray after a tap reports only its first tap.
+
 ## 0.4.8
 
 ### Docs
