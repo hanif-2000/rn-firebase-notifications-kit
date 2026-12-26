@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.10
+
+Not tested on a device. Tests are in `test/v0410.test.js`.
+
+### Added
+
+- **`doctor --strict`**: exit code `1` when there are warnings, not only failures. Without the flag nothing changes: warnings still exit `0`. The report is the same with and without it.
+
+### Fixed
+
+- **doctor**: a long report sent to a pipe (`doctor --json | …`, or read by another program) could be cut off, because the command ended the process right after printing. On macOS a 500 KB `--json` report arrived as 64 KB. The command now sets the exit code and lets the process end by itself. Exit codes are the same as before.
+
+### Internal
+
+- CI also runs on Node 24.
+
 ## 0.4.9
 
 Fixes from a code review of 0.4.8. Each has a regression test in `test/v049.test.js`. Not tested on a device.
