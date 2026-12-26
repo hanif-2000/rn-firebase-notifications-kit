@@ -313,6 +313,7 @@ rn-firebase-notifications-kit doctor · /work/my-app
 |---|---|
 | `doctor [dir]` | Project root to check (default: current directory) |
 | `--platform android\|ios` | Run only that platform's checks (default: both), e.g. in a CI job that builds one platform |
+| `--strict` | Exit `1` when there are warnings too, not only failures |
 | `--json` | Machine-readable output |
 | `-v`, `--version` | Print the version |
 | `-h`, `--help` | Show help |
@@ -325,7 +326,7 @@ The background-handler check reads the entry file and the project files it impor
 
 The `google-services.json` check also finds the file per product flavor or build type (`android/app/src/<name>/google-services.json`). With product flavors, every `applicationId` in `android/app/build.gradle` is compared with the apps in the file(s): the check passes when at least one matches and says which were compared. The Gradle check also recognises the plugin when it is declared in `android/settings.gradle` or applied through a version-catalog alias (`alias(libs.plugins.google.services)` with a matching entry in `android/gradle/libs.versions.toml`); an alias it cannot match is a warning.
 
-Exit code `0` when nothing failed, `1` when at least one check failed, `2` for a usage error — so it can run in CI. Bare React Native and prebuilt Expo projects are checked through `android/` and `ios/`; managed Expo projects through `app.json`.
+Exit code `0` when nothing failed, `1` when at least one check failed, `2` for a usage error — so it can run in CI. Warnings do not change the exit code; with `--strict` a warning also gives `1`, for a CI job that should stop on anything the doctor reports. Bare React Native and prebuilt Expo projects are checked through `android/` and `ios/`; managed Expo projects through `app.json`.
 
 ## Sending messages
 
