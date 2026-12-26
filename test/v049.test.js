@@ -254,7 +254,7 @@ test('doctor: FirebaseApp.configure(options:) and [FIRApp configureWithOptions:]
 test('doctor: a handler behind `export … from`, a .js specifier for a .ts file, or a common alias is found', () => {
   const barrel = project({ 'index.js': "import './src';\n", 'src/index.js': "export * from './push';\nexport { other } from './other';\n", 'src/other.js': 'export const other = 1;\n', 'src/push.js': ENTRY_OK });
   assert.equal(check(barrel, 'entry').status, 'pass');
-  assert.match(check(barrel, 'entry').detail, /src\/push\.js/);
+  assert.match(check(barrel, 'entry').detail, /src[\\/]push\.js/);
   const compiledName = project({ 'index.js': "import './src/push.js';\n", 'src/push.ts': ENTRY_OK });
   assert.equal(check(compiledName, 'entry').status, 'pass');
   for (const spec of ['@/push', '~/push', 'src/push']) {
