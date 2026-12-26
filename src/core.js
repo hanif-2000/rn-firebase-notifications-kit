@@ -517,6 +517,7 @@ export function createPushKit(deps) {
       clearToken() {
         latestToken = null;
         deliveredToken = null;
+        pendingToken = null;
         invoke(onTokenRemoved, [], report);
       },
       unsubscribe() {
@@ -580,18 +581,26 @@ export function createPushKit(deps) {
     let deliveredToken = null;
     let refreshCount = 0;
     let installationId = false; // true once this instance listens for Installation IDs in place of FCM tokens
+    // The token that is queued, being handed to onToken, or waiting for a retry. The same value arriving
+    // again in that time (onRegistered() replays the ID, then register() announces it again) must not
+    // start a second delivery: a failing onToken would be called twice and retried twice.
+    let pendingToken = null;
     function deliverToken(token, attempt) {
+      pendingToken = token;
+      const settled = () => { if (pendingToken === token) pendingToken = null; };
       tokenChain = tokenChain.then(async () => {
-        if (!instance.active || token !== latestToken || token === deliveredToken || !onToken) return;
+        if (!instance.active || token !== latestToken || token === deliveredToken || !onToken) { settled(); return; }
         deliveredToken = token;
         try {
           await onToken(token, { type: installationId ? 'installation-id' : 'token' });
+          settled();
         } catch (error) {
           deliveredToken = null; // let the same token be delivered again
           report(error);
           // Usually "the server could not be reached": offer the token again, a few times, further and further apart.
           const delay = TOKEN_RETRY_DELAYS_MS[attempt];
           if (delay !== undefined) schedule(() => { deliverToken(token, attempt + 1); }, delay);
+          else settled(); // out of retries: the next time this token arrives it is offered again
         }
       });
       return tokenChain;
@@ -599,8 +608,10 @@ export function createPushKit(deps) {
 
     function acceptToken(token) {
       if (!token) return tokenChain;
+      const alreadyOnItsWay = token === latestToken && token === pendingToken;
       latestToken = token;
       retryPendingTopics().catch(logError); // topic changes that failed for lack of a token
+      if (alreadyOnItsWay) return tokenChain;
       return deliverToken(token, 0);
     }
 

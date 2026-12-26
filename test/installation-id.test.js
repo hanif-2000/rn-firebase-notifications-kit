@@ -208,3 +208,61 @@ test('hook: token state holds the Installation ID and onToken gets the type', as
   assert.deepEqual(got, ['installation-id']);
   cleanup();
 });
+
+test('a failing onToken is called once per attempt when the same ID arrives twice (replay + register)', async () => {
+  // onRegistered() replays the cached ID to the new listener, and register() announces the same ID again.
+  const h = harness({ cached: 'fid-1', emitOnRegister: 'fid-1' });
+  let calls = 0;
+  const errors = [];
+  const push = await h.kit.setupPush({ onToken: async () => { calls += 1; throw new Error('server down'); }, onError: (e) => errors.push(e) });
+  await settle();
+  assert.equal(calls, 1, 'one call for one ID');
+  assert.equal(errors.length, 1);
+  assert.equal(h.timers.length, 1, 'one retry scheduled, not two');
+  h.timers.shift()();
+  await settle();
+  assert.equal(calls, 2, 'the retry calls once');
+  assert.equal(h.timers.length, 1, 'and schedules one further retry');
+  // The same ID arriving again while a retry is waiting does not start a second series.
+  h.emit('fid-1');
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal(h.timers.length, 1);
+  // A different ID is delivered at once; the old ID's retry then does nothing.
+  h.emit('fid-2');
+  await settle();
+  assert.equal(calls, 3);
+  const stale = h.timers.shift();
+  stale();
+  await settle();
+  assert.equal(calls, 3);
+  push.unsubscribe();
+});
+
+test('after the retries are used up, the same ID arriving again is offered again', async () => {
+  const h = harness({ cached: null, emitOnRegister: 'fid-1' });
+  let calls = 0;
+  let fail = true;
+  const push = await h.kit.setupPush({ onToken: async () => { calls += 1; if (fail) throw new Error('server down'); }, onError: () => {} });
+  await settle();
+  while (h.timers.length) { h.timers.shift()(); await settle(); }
+  const used = calls;
+  assert.ok(used > 1);
+  fail = false;
+  h.emit('fid-1');
+  await settle();
+  assert.equal(calls, used + 1);
+  h.emit('fid-1'); // delivered: not offered again
+  await settle();
+  assert.equal(calls, used + 1);
+  push.unsubscribe();
+});
+
+test('types: TokenInfo is exported from the root and from /core', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  assert.match(read('index.d.ts'), /export interface TokenInfo\b/);
+  const reExport = /export type \{([\s\S]*?)\} from '\.\/index\.js';/.exec(read('core.d.ts'));
+  assert.ok(reExport, 'core.d.ts re-exports types from index');
+  assert.ok(reExport[1].split(',').map((name) => name.trim()).includes('TokenInfo'));
+});
