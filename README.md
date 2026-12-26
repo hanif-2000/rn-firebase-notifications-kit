@@ -238,12 +238,13 @@ How `syncTopics` behaves:
 - Calls run **one at a time** and the **newest call wins**: a call that is overtaken by a newer one before it starts is skipped and resolves with `skipped: true`.
 - Only **changes** are sent to Firebase. A topic that an earlier `syncTopics` call already put in the wanted state is left alone, so calling it with the same object again makes no network calls. `syncTopics(wanted, { force: true })` sends every topic again, for when the subscriptions may have changed behind its back (for example after you deleted the token yourself).
 - A topic that fails (offline, or no FCM token yet — on iOS a topic change needs one) is returned in `failed` and **retried automatically** when the next FCM token arrives in `setupPush`. Invalid names are returned but not retried.
-- What it subscribed is kept in memory, and across launches when you configure [storage](#storage).
+- What it subscribed is kept in memory, and across launches when you configure [storage](#storage). A `storage` that is configured after the first `syncTopics` call is still read: what an earlier launch saved is merged with what this session has done since.
 
 `logout()` unsubscribes every topic `syncTopics` subscribed, forgets them, and deletes the FCM token (`logout({ deleteToken: false })` keeps it). It never throws; it returns `{ failed, tokenDeleted, tokenError }`.
 
 - A topic that could not be unsubscribed (offline) is returned in `failed` and is **not** forgotten: it is retried when the next FCM token arrives and on the next `syncTopics` call.
-- When the token was deleted, every attached `setupPush` forgets it: `onTokenRemoved()` runs and the hook's `token` becomes `null`.
+- When the token was deleted, its topic subscriptions went with it, so no topic counts as subscribed any more: the next `syncTopics` sends everything that is wanted, also a topic whose unsubscribe failed during this `logout()`.
+- When the token was deleted, every attached `setupPush` forgets it: `onTokenRemoved()` runs and the hook's `token` becomes `null`. A token fetch that was still running (a `logout()` right after `setupPush`) is ignored: `onToken` does not receive the deleted token and `setupPush` resolves with `token: null`.
 - Nothing fetches a new token by itself after that. Call `refreshToken()` when the next user signs in: it asks Firebase for the current token, passes it to `onToken` of every attached `setupPush` and resolves with it (it rejects when Firebase cannot provide one).
 - Unmount or unsubscribe `setupPush` first if you do not want `onToken` to receive a token Firebase may issue after deletion.
 
@@ -259,7 +260,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 registerBackgroundHandler({ channels: [/* ... */], storage: AsyncStorage });
 ```
 
-The kit stores two small keys: the topics `syncTopics` subscribed and unsubscribed (`rn-firebase-notifications-kit:topics`) and what the Android 13+ prompt last answered (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
+The kit stores two small keys: the topics `syncTopics` subscribed and unsubscribed (`rn-firebase-notifications-kit:topics`) and what the Android 13+ prompt last answered (`rn-firebase-notifications-kit:android-permission`). Without `storage` both live in memory for the current session only. Passing `storage` to `setupPush` / `usePushNotifications` instead works too: both keys are read the first time they are needed after a storage is there, also when `getPermission()` or `syncTopics()` ran before it. For MMKV, wrap it: `{ getItem: (k) => mmkv.getString(k) ?? null, setItem: (k, v) => mmkv.set(k, v) }`.
 
 ## Errors
 
@@ -320,7 +321,9 @@ With a `firebase.json` in the project root, `doctor` also reads its React Native
 
 The permission check passes when `POST_NOTIFICATIONS` is missing from your `AndroidManifest.xml` but `@notifee/react-native` is installed: Notifee's Android library declares it, and Gradle merges it into the app manifest at build time.
 
-The background-handler check reads the entry file and the project files it imports (three levels deep), ignoring comments, so a handler registered in an imported module such as `./src/push` counts. When the import graph is larger than what was read and no handler was found, the check is a warning instead of a failure. The Gradle check also recognises the plugin when it is declared in `android/settings.gradle` or applied through a version-catalog alias (`alias(libs.plugins.google.services)` with a matching entry in `android/gradle/libs.versions.toml`); an alias it cannot match is a warning.
+The background-handler check reads the entry file and the project files it imports or re-exports (`export … from`), three levels deep, ignoring comments, so a handler registered in an imported module such as `./src/push` counts. Imports through `@/…`, `~/…` or `src/…` are looked up in the project root and in `src/`. When no handler was found and something could not be read — the import graph is larger than three levels, or an import goes through an alias the check cannot resolve — the check is a warning instead of a failure.
+
+The `google-services.json` check also finds the file per product flavor or build type (`android/app/src/<name>/google-services.json`). With product flavors, every `applicationId` in `android/app/build.gradle` is compared with the apps in the file(s): the check passes when at least one matches and says which were compared. The Gradle check also recognises the plugin when it is declared in `android/settings.gradle` or applied through a version-catalog alias (`alias(libs.plugins.google.services)` with a matching entry in `android/gradle/libs.versions.toml`); an alias it cannot match is a warning.
 
 Exit code `0` when nothing failed, `1` when at least one check failed, `2` for a usage error — so it can run in CI. Bare React Native and prebuilt Expo projects are checked through `android/` and `ios/`; managed Expo projects through `app.json`.
 
@@ -437,6 +440,7 @@ Pro is a private repository for monthly sponsors: **$15 a month** on GitHub Spon
   - **Not yet tested on iOS:** a real APNs token, topics and token delete on `logout()`. A real token needs push-enabled signing (a paid Apple developer account), which this test setup did not have, so these are covered only by unit tests with mocks.
 
   Device reports are welcome as [issues](https://github.com/hanif-2000/rn-firebase-notifications-kit/issues).
+- **A notification that stays in the tray reports its tap once.** A tap is remembered by its message id so that two native APIs reporting it do not produce two `onOpen` calls. If you keep a notification on screen after a tap (`decorate` with `android.autoCancel: false` or `ongoing: true`), a second tap on that same notification in the same app session is not reported. Notifications with the default settings disappear when tapped, so they are not affected.
 - **It cannot do the native setup for you.** You still need a Firebase project, the config files and an APNs key. `doctor` finds what is missing in your files; it cannot see your Firebase console.
 - **Delivery is up to the OS.** iOS does not deliver data-only messages to an app the user force-quit, and throttles silent pushes. Some Android phones (Xiaomi, Oppo, Vivo and others) stop background apps unless the user exempts them. Use a notification payload for anything the user must see.
 - **Not for Expo Go.** Firebase Messaging and Notifee contain native code; use a development build.

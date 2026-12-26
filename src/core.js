@@ -97,6 +97,9 @@ export function createPushKit(deps) {
   const shownIds = new Set(); // foreground messages already displayed (two instances must not show one twice)
   const shownAnonymous = new Map(); // content key → time, for foreground messages without any id
   const channelsReady = new Set();
+  // Raised each time logout() deletes the FCM token: a getToken() that was started before the delete
+  // may still answer with the deleted token, and that answer must not be used.
+  let tokenEpoch = 0;
   // Shared by registerBackgroundHandler() and setupPush(): define channels (and storage) once, in index.js.
   const config = { channels: [DEFAULT_CHANNEL], defaultChannel: DEFAULT_CHANNEL.id, smallIcon: undefined, color: undefined, iosSound: 'default', decorate: undefined, onEvent: undefined, storage: undefined };
 
@@ -546,10 +549,13 @@ export function createPushKit(deps) {
       return deliverToken(token, 0);
     }
 
-    async function fetchToken(m) {
+    async function fetchToken(m, epoch) {
       const refreshesBefore = refreshCount;
       try {
         const fetched = await fm.getToken(m);
+        // logout() deleted the token while this fetch was running: what came back is (or may be) the deleted
+        // one. Nothing asks for a new token after a logout; refreshToken() does, at the next sign-in.
+        if (epoch !== tokenEpoch) return;
         // A refresh that landed while getToken() was running is newer; keep it.
         // onToken is not awaited here: setupPush does not wait for your server.
         if (refreshCount === refreshesBefore) acceptToken(fetched);
@@ -558,11 +564,12 @@ export function createPushKit(deps) {
 
     /** Fetch the token; on iOS with auto-registration off, register with APNs first. Never rejects. */
     function startToken(m) {
+      const epoch = tokenEpoch; // the whole fetch, APNs registration included, is void after a logout()
       const registration = registerIosIfNeeded(m, report);
-      if (!registration) return fetchToken(m);
+      if (!registration) return fetchToken(m, epoch);
       // APNs can take up to 10 seconds to answer (React Native Firebase gives up then). setupPush waits
       // only IOS_REGISTRATION_WAIT_MS; a token that arrives later still goes to onToken.
-      const fetched = registration.then(() => (instance.active ? fetchToken(m) : undefined));
+      const fetched = registration.then(() => (instance.active && epoch === tokenEpoch ? fetchToken(m, epoch) : undefined));
       return Promise.race([fetched, new Promise((resolve) => { schedule(resolve, IOS_REGISTRATION_WAIT_MS); })]);
     }
 
@@ -693,6 +700,7 @@ export function createPushKit(deps) {
 
   // What syncTopics() believes the device is subscribed to, plus changes that failed and are retried.
   let topicState = null; // { subscribed: string[], unsubscribed: string[], pending: { [topic]: boolean } }
+  let topicsReadFrom = null; // the storage object the topics were last read from
   let topicChain = Promise.resolve();
   let topicCalls = 0;
 
@@ -702,16 +710,28 @@ export function createPushKit(deps) {
     return run;
   }
 
+  /**
+   * The topic state, read from storage the first time a storage is there to read: a `storage` configured
+   * after the first syncTopics() call still counts. What was saved by an earlier launch is then merged with
+   * what this session has done since (this session wins for a topic both know), so nothing saved is lost.
+   */
   async function loadTopics() {
-    if (topicState) return topicState;
+    const storage = config.storage;
+    if (topicState && (!storage || topicsReadFrom === storage)) return topicState;
     let saved = null;
-    try { saved = JSON.parse((await readStorage(TOPICS_STORAGE_KEY)) || 'null'); } catch { saved = null; }
-    topicState = {
-      subscribed: Array.isArray(saved?.subscribed) ? saved.subscribed.filter((t) => typeof t === 'string') : [],
-      // Topics syncTopics() has unsubscribed, so an unchanged `false` is not sent to Firebase again.
-      unsubscribed: Array.isArray(saved?.unsubscribed) ? saved.unsubscribed.filter((t) => typeof t === 'string') : [],
-      pending: saved?.pending && typeof saved.pending === 'object' ? { ...saved.pending } : {},
-    };
+    if (storage) {
+      topicsReadFrom = storage;
+      try { saved = JSON.parse((await readStorage(TOPICS_STORAGE_KEY)) || 'null'); } catch { saved = null; }
+    }
+    const strings = (list) => (Array.isArray(list) ? list.filter((t) => typeof t === 'string') : []);
+    const session = topicState ?? { subscribed: [], unsubscribed: [], pending: {} };
+    const subscribed = new Set(session.subscribed);
+    const unsubscribed = new Set(session.unsubscribed);
+    for (const topic of strings(saved?.subscribed)) if (!unsubscribed.has(topic)) subscribed.add(topic);
+    // Topics syncTopics() has unsubscribed, so an unchanged `false` is not sent to Firebase again.
+    for (const topic of strings(saved?.unsubscribed)) if (!subscribed.has(topic)) unsubscribed.add(topic);
+    const savedPending = saved?.pending && typeof saved.pending === 'object' ? saved.pending : {};
+    topicState = { subscribed: [...subscribed], unsubscribed: [...unsubscribed], pending: { ...savedPending, ...session.pending } };
     return topicState;
   }
 
@@ -783,7 +803,8 @@ export function createPushKit(deps) {
    * Sign-out helper: unsubscribe every topic syncTopics() subscribed, forget them, then delete the FCM token.
    * A topic that could not be unsubscribed is not forgotten: it stays pending and is retried on the next
    * token or the next syncTopics(). After the token is deleted every attached setupPush() forgets it
-   * (onTokenRemoved); call refreshToken() when the next user signs in.
+   * (onTokenRemoved) and a token fetch that is still running is ignored; call refreshToken() when the next
+   * user signs in. Subscriptions go with the deleted token, so after a delete no topic counts as subscribed.
    * Never throws; returns what failed.
    */
   function logout({ deleteToken = true } = {}) {
@@ -802,7 +823,17 @@ export function createPushKit(deps) {
         try { await fm.deleteToken(messaging()); } catch (error) { tokenError = error; }
       }
       const tokenDeleted = deleteToken && !tokenError;
-      if (tokenDeleted) for (const instance of [...instances]) instance.clearToken();
+      if (tokenDeleted) {
+        tokenEpoch += 1; // a getToken() still in flight may answer with the token that was just deleted
+        if (left.length > 0) {
+          // Topic subscriptions belong to the token, so they went with it. Do not go on believing the device
+          // is subscribed to the topics that could not be unsubscribed: the next syncTopics() must send what
+          // is wanted. Their unsubscribe stays pending, so it is still sent once on the next token.
+          topicState = { ...topicState, subscribed: [] };
+          await saveTopics();
+        }
+        for (const instance of [...instances]) instance.clearToken();
+      }
       return { failed, tokenDeleted, tokenError };
     });
   }
@@ -816,7 +847,13 @@ export function createPushKit(deps) {
     const m = messaging();
     const registration = registerIosIfNeeded(m, logError);
     if (registration) await registration;
-    const token = (await fm.getToken(m)) || null;
+    let token;
+    let epoch;
+    // A logout() that deleted the token while getToken() was running makes its answer void: ask again.
+    do {
+      epoch = tokenEpoch;
+      token = (await fm.getToken(m)) || null;
+    } while (epoch !== tokenEpoch);
     if (token) for (const instance of [...instances]) instance.acceptToken(token);
     return token;
   }
